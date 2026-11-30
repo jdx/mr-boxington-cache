@@ -198,8 +198,9 @@ pub struct CcInput {
     pub path: String,
 }
 
-/// Schema 3 added `archive_timestamps`; 4 and 5 changed only what the client keys.
-pub const BUILD_SCRIPT_ACTION_SCHEMAS: std::ops::RangeInclusive<u8> = 2..=5;
+/// Schema 3 added `archive_timestamps`; 4 and 5 changed only what the client
+/// keys; 6 added the required `profile`.
+pub const BUILD_SCRIPT_ACTION_SCHEMAS: std::ops::RangeInclusive<u8> = 2..=6;
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct BuildScriptAction {
@@ -214,6 +215,9 @@ pub struct BuildScriptAction {
     pub environment: BTreeMap<String, Option<String>>,
     pub inputs: BTreeMap<String, BuildScriptInput>,
     pub out_dir: Option<String>,
+    /// The profile directory the script ran for, such as `${target}/debug`.
+    #[serde(default)]
+    pub profile: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -468,6 +472,10 @@ impl BuildScriptAction {
                 .all(|(path, input)| valid_string(path) && !path.is_empty() && input.validate(0))
             && self.out_dir.as_deref().is_none_or(valid_string)
             && self.checkout.as_deref().is_none_or(valid_string)
+            && match self.profile.as_deref() {
+                Some(profile) => valid_string(profile),
+                None => self.version < 6,
+            }
     }
 }
 

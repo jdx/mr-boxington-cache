@@ -2487,7 +2487,7 @@ mod tests {
                 .unwrap();
         assert_eq!(body["action_kinds"]["task"]["action_schema"], 1);
         assert_eq!(body["action_kinds"]["task"]["metadata_schema"], 1);
-        assert_eq!(body["action_kinds"]["build-script"]["action_schema"], 5);
+        assert_eq!(body["action_kinds"]["build-script"]["action_schema"], 6);
         assert_eq!(body["action_kinds"]["build-script"]["metadata_schema"], 1);
         assert_eq!(body["action_kinds"]["cc"]["action_schema"], 1);
         assert_eq!(body["action_kinds"]["cc"]["metadata_schema"], 1);
@@ -3350,6 +3350,10 @@ mod tests {
                 "build-script",
                 include_bytes!("../tests/fixtures/client-actions/build-script-mbx-1.29.0.json"),
             ),
+            (
+                "build-script",
+                include_bytes!("../tests/fixtures/client-actions/build-script-mbx-1.31.0.json"),
+            ),
         ] {
             let (app, _directory) = test_app().await;
             assert_eq!(
@@ -3404,8 +3408,13 @@ mod tests {
                 "unsupported build-script action schema 1",
             ),
             (
+                // Schema 6 requires the profile the script ran for.
                 build_script_action(&source, 6),
-                "unsupported build-script action schema 6",
+                "invalid build-script action values",
+            ),
+            (
+                build_script_action(&source, 7),
+                "unsupported build-script action schema 7",
             ),
             (
                 rustc_action(&source, 2),
