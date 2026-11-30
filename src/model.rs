@@ -216,8 +216,10 @@ pub struct BuildScriptAction {
     pub inputs: BTreeMap<String, BuildScriptInput>,
     pub out_dir: Option<String>,
     /// The profile directory the script ran for, such as `${target}/debug`.
+    /// Read loosely so that schemas before 6, which do not define it, are
+    /// unaffected by whatever a client put under this key.
     #[serde(default)]
-    pub profile: Option<String>,
+    pub profile: Option<serde_json::Value>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -472,10 +474,12 @@ impl BuildScriptAction {
                 .all(|(path, input)| valid_string(path) && !path.is_empty() && input.validate(0))
             && self.out_dir.as_deref().is_none_or(valid_string)
             && self.checkout.as_deref().is_none_or(valid_string)
-            && match self.profile.as_deref() {
-                Some(profile) => valid_string(profile),
-                None => self.version < 6,
-            }
+            && (self.version < 6
+                || self
+                    .profile
+                    .as_ref()
+                    .and_then(serde_json::Value::as_str)
+                    .is_some_and(valid_string))
     }
 }
 
@@ -568,5 +572,30 @@ mod tests {
             size: 42,
         };
         assert!(unknown.validate().is_err());
+    }
+
+    #[test]
+    fn build_script_profile_is_checked_only_from_schema_6() {
+        let action = |version: u8, profile: serde_json::Value| {
+            serde_json::from_value::<BuildScriptAction>(serde_json::json!({
+                "binary_action": {"algorithm": "blake3", "hash": "af0ff1453a3e0d15b4783cbf5883463bec0a2b131f28eb029bfe9d54d0450838", "size": 6},
+                "cargo_environment": {},
+                "environment": {},
+                "inputs": {},
+                "kind": "build-script",
+                "out_dir": null,
+                "profile": profile,
+                "version": version,
+            }))
+            .unwrap()
+            .validate()
+        };
+        // Schemas before 6 never defined the key, so its contents are ignored.
+        assert!(action(5, serde_json::json!(123)));
+        assert!(action(5, serde_json::json!("a\0b")));
+        assert!(action(6, serde_json::json!("${target}/debug")));
+        assert!(!action(6, serde_json::json!(123)));
+        assert!(!action(6, serde_json::json!("a\0b")));
+        assert!(!action(6, serde_json::Value::Null));
     }
 }
