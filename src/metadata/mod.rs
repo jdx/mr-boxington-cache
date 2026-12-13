@@ -105,6 +105,23 @@ pub trait MetadataStore: Send + Sync {
         }
         Ok(results)
     }
+    /// Which of these actions have a result in this namespace.
+    ///
+    /// The same question as [`Self::get_batch`] without reading the results,
+    /// for a manifest that can name thousands of actions.
+    async fn held_actions(
+        &self,
+        namespace: &str,
+        actions: &[Digest],
+    ) -> anyhow::Result<Vec<Digest>> {
+        let mut held = Vec::new();
+        for action in actions {
+            if self.get(namespace, action).await?.is_some() {
+                held.push(action.clone());
+            }
+        }
+        Ok(held)
+    }
     async fn commit(
         &self,
         namespace: &str,
