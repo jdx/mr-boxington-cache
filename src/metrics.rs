@@ -39,6 +39,7 @@ pub struct Metrics {
     action_batches: Counter,
     action_misses: Counter,
     action_commits: Counter,
+    manifest_predictions: Family<OutcomeLabels, Counter>,
     pack_requests: Family<OutcomeLabels, Counter>,
     pack_in_flight: Gauge,
     pack_blobs: Family<KindLabels, Counter>,
@@ -161,6 +162,12 @@ impl Metrics {
             "Time to receive blob-store GET response headers for blob packs",
             pack_storage_get_duration.clone(),
         );
+        let manifest_predictions = Family::default();
+        registry.register(
+            "action_manifest_predictions",
+            "Predictions in manifests read, served or omitted because the result is gone",
+            manifest_predictions.clone(),
+        );
         let database_pool_connections = Family::default();
         registry.register(
             "database_pool_connections",
@@ -183,6 +190,7 @@ impl Metrics {
             action_hits,
             action_misses,
             action_commits,
+            manifest_predictions,
             pack_requests,
             pack_in_flight,
             pack_blobs,
@@ -253,6 +261,14 @@ impl Metrics {
 
     pub fn inc_action_commit(&self) {
         self.action_commits.inc();
+    }
+
+    pub fn observe_manifest_predictions(&self, served: u64, omitted: u64) {
+        for (outcome, count) in [("served", served), ("omitted", omitted)] {
+            self.manifest_predictions
+                .get_or_create(&OutcomeLabels { outcome })
+                .inc_by(count);
+        }
     }
 
     pub fn observe_pack_metadata_query(&self, outcome: &'static str, duration: Duration) {

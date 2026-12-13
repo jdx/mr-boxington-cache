@@ -967,10 +967,33 @@ async fn get_action_manifest(
         .await
         .map_err(ApiError::internal)?
         .ok_or_else(|| ApiError::not_found("action manifest not found"))?;
+    // A prediction whose result has been evicted would only send the client
+    // after a miss, and take up room in the manifest it writes back. It is left
+    // out of the response rather than deleted, so it is served again if the
+    // result is committed again.
+    let mut manifest = record.manifest;
+    let actions = manifest
+        .predictions
+        .iter()
+        .map(|prediction| prediction.action.clone())
+        .collect::<Vec<_>>();
+    let existing = state
+        .metadata
+        .existing_actions(&namespace, &actions)
+        .await
+        .map_err(ApiError::internal)?;
+    let stored = manifest.predictions.len();
+    manifest
+        .predictions
+        .retain(|prediction| existing.contains(&prediction.action));
+    state.metrics.observe_manifest_predictions(
+        manifest.predictions.len() as u64,
+        (stored - manifest.predictions.len()) as u64,
+    );
     // Canonical, not serde's field order: the digest a client checks a manifest
     // against is taken over canonical bytes, and `ActionPrediction` does not
     // declare its fields in the order the canonicalization scheme sorts them.
-    let body = canonical_json(&record.manifest).map_err(ApiError::internal)?;
+    let body = canonical_json(&manifest).map_err(ApiError::internal)?;
     Response::builder()
         .status(StatusCode::OK)
         .header(header::CONTENT_TYPE, TASK_ACTION_MANIFEST_MEDIA_TYPE)
@@ -1001,8 +1024,8 @@ async fn put_action_manifest(
         ));
     }
     let expected_etag = manifest_precondition(&headers)?;
-    // Over the same canonical bytes `get_action_manifest` serves, so an entity
-    // tag identifies what a client will actually read back.
+    // The tag versions the stored manifest, and is what `If-Match` is compared
+    // with. A `GET` may leave predictions out of the body it sends with it.
     let bytes = canonical_json(&manifest).map_err(ApiError::internal)?;
     let etag = blake3::hash(&bytes).to_hex().to_string();
     let outcome = state
@@ -1693,14 +1716,44 @@ mod tests {
     use tower::ServiceExt;
 
     async fn test_app() -> (Router, tempfile::TempDir) {
+        let (app, _, directory) = test_app_with_metadata().await;
+        (app, directory)
+    }
+
+    async fn test_app_with_metadata() -> (Router, Arc<MemoryMetadata>, tempfile::TempDir) {
         let directory = tempfile::tempdir().unwrap();
         let blobs = Arc::new(FilesystemStore::new(directory.path()).await.unwrap());
         let metadata = Arc::new(MemoryMetadata::default());
         let auth = Authorizer::new(None, None, true, None).await.unwrap();
         (
-            router(AppState::new(blobs, metadata, auth, 1024 * 1024, 8, 0)),
+            router(AppState::new(
+                blobs,
+                metadata.clone(),
+                auth,
+                1024 * 1024,
+                8,
+                0,
+            )),
+            metadata,
             directory,
         )
+    }
+
+    /// Hold a result for each action, so a manifest predicting it is served whole.
+    async fn commit_results(metadata: &MemoryMetadata, actions: &[&[u8]]) {
+        for action in actions {
+            let action = digest(action);
+            let result = ActionResult {
+                action: action.clone(),
+                metadata: None,
+                output_root: None,
+                version: 1,
+            };
+            metadata
+                .commit("test/project", &action, &result)
+                .await
+                .unwrap();
+        }
     }
 
     fn request(method: &str, uri: String, body: Body) -> axum::http::Request<Body> {
@@ -2623,7 +2676,8 @@ mod tests {
     /// entry point for warming a fresh checkout.
     #[tokio::test]
     async fn serves_action_manifests_as_canonical_json() {
-        let (app, _directory) = test_app().await;
+        let (app, metadata, _directory) = test_app_with_metadata().await;
+        commit_results(&metadata, &[b"first action", b"second action"]).await;
         let task = "b".repeat(64);
         let manifest = action_manifest(&task, &[b"first action", b"second action"]);
         let key = manifest.selector_digest();
@@ -3082,8 +3136,59 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn omits_predictions_whose_results_are_not_held() {
+        let (app, metadata, _directory) = test_app_with_metadata().await;
+        let task = "c".repeat(64);
+        let manifest = action_manifest(&task, &[b"held action", b"evicted action"]);
+        let key = manifest.selector_digest();
+        let uri = format!(
+            "/v1/action-manifests/{}/{}/{}",
+            key.algorithm, key.hash, key.size
+        );
+        let put = app
+            .clone()
+            .oneshot(request(
+                "PUT",
+                uri.clone(),
+                Body::from(serde_json::to_vec(&manifest).unwrap()),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(put.status(), StatusCode::CREATED);
+        let etag = put.headers()[header::ETAG].clone();
+        commit_results(&metadata, &[b"held action"]).await;
+
+        let response = app
+            .clone()
+            .oneshot(request("GET", uri.clone(), Body::empty()))
+            .await
+            .unwrap();
+        // The tag still names the stored manifest, so it can be updated.
+        assert_eq!(response.headers()[header::ETAG], etag);
+        let body = response.into_body().collect().await.unwrap().to_bytes();
+        let served: TaskActionManifest = serde_json::from_slice(&body).unwrap();
+        assert_eq!(served.predictions, manifest.predictions[..1]);
+        let (_, metrics) = scrape_metrics(&app).await;
+        for outcome in ["served", "omitted"] {
+            assert!(metrics.contains(&format!(
+                "mbx_cache_action_manifest_predictions_total{{outcome=\"{outcome}\"}} 1"
+            )));
+        }
+
+        // Nothing was deleted: the prediction returns with its result.
+        commit_results(&metadata, &[b"evicted action"]).await;
+        let response = app
+            .oneshot(request("GET", uri, Body::empty()))
+            .await
+            .unwrap();
+        let body = response.into_body().collect().await.unwrap().to_bytes();
+        assert_eq!(body, canonical_json(&manifest).unwrap());
+    }
+
+    #[tokio::test]
     async fn action_manifests_use_optimistic_concurrency() {
-        let (app, _directory) = test_app().await;
+        let (app, metadata, _directory) = test_app_with_metadata().await;
+        commit_results(&metadata, &[b"first action", b"second action"]).await;
         let task = "a".repeat(64);
         let first = action_manifest(&task, &[b"first action"]);
         let key = first.selector_digest();

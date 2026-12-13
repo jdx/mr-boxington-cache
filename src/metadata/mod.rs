@@ -4,6 +4,7 @@ mod postgres;
 use crate::model::{ActionResult, Digest, TaskActionManifest};
 use crate::storage::PutOutcome;
 use async_trait::async_trait;
+use std::collections::HashSet;
 
 pub use memory::MemoryMetadata;
 pub use postgres::PostgresMetadata;
@@ -104,6 +105,23 @@ pub trait MetadataStore: Send + Sync {
             }
         }
         Ok(results)
+    }
+    /// Which of these actions have a result here, without reading the results.
+    ///
+    /// The default loop reads each one, which a store with a cheaper way to ask
+    /// about many at once should replace.
+    async fn existing_actions(
+        &self,
+        namespace: &str,
+        actions: &[Digest],
+    ) -> anyhow::Result<HashSet<Digest>> {
+        let mut existing = HashSet::new();
+        for action in actions {
+            if self.get(namespace, action).await?.is_some() {
+                existing.insert(action.clone());
+            }
+        }
+        Ok(existing)
     }
     async fn commit(
         &self,

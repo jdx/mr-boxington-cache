@@ -1,5 +1,6 @@
 use async_trait::async_trait;
 use sqlx::{PgPool, Row, postgres::PgPoolOptions};
+use std::collections::HashSet;
 
 use super::{
     CommitOutcome, ManifestCommitOutcome, ManifestRecord, MetadataStore, PoolStats, SweepOutcome,
@@ -347,6 +348,54 @@ impl MetadataStore for PostgresMetadata {
                     Err(error) => Some(Err(error.into())),
                 },
             )
+            .collect()
+    }
+
+    async fn existing_actions(
+        &self,
+        namespace: &str,
+        actions: &[Digest],
+    ) -> anyhow::Result<HashSet<Digest>> {
+        let actions = representable_digests(actions);
+        if actions.is_empty() {
+            return Ok(HashSet::new());
+        }
+        let algorithms = actions
+            .iter()
+            .map(|(digest, _)| digest.algorithm.to_string())
+            .collect::<Vec<_>>();
+        let hashes = actions
+            .iter()
+            .map(|(digest, _)| digest.hash.clone())
+            .collect::<Vec<_>>();
+        let sizes = actions.iter().map(|(_, size)| *size).collect::<Vec<_>>();
+        // A correlated probe for the reason `get_batch` uses one: the cost has
+        // to follow the manifest's size, not the namespace's.
+        let rows = sqlx::query(
+            "SELECT requested.ordinality \
+             FROM UNNEST($2::text[], $3::text[], $4::bigint[]) WITH ORDINALITY \
+                  AS requested(algorithm, hash, size, ordinality) \
+             WHERE ( \
+                 SELECT true \
+                 FROM action_results AS results \
+                 WHERE results.namespace = $1 \
+                   AND results.algorithm = requested.algorithm \
+                   AND results.hash = requested.hash \
+                   AND results.size = requested.size \
+             )",
+        )
+        .bind(namespace)
+        .bind(algorithms)
+        .bind(hashes)
+        .bind(sizes)
+        .fetch_all(&self.pool)
+        .await?;
+        rows.into_iter()
+            .map(|row| {
+                // WITH ORDINALITY counts from one.
+                let index = usize::try_from(row.try_get::<i64, _>("ordinality")? - 1)?;
+                Ok(actions[index].0.clone())
+            })
             .collect()
     }
 
@@ -1057,6 +1106,33 @@ mod tests {
         assert!(
             store.get_batch(&namespace, &[]).await.unwrap().is_empty(),
             "an empty batch asks the database nothing"
+        );
+    }
+
+    #[tokio::test]
+    async fn existing_actions_names_only_what_the_namespace_holds() {
+        let Some(store) = store().await else {
+            return;
+        };
+        let namespace = namespace("existing-actions");
+        let held = test_digest("a", 10);
+        let absent = test_digest("b", 20);
+        store
+            .commit(&namespace, &held, &action_result(&held, None))
+            .await
+            .unwrap();
+
+        let asked = [absent.clone(), held.clone(), held.clone()];
+        assert_eq!(
+            store.existing_actions(&namespace, &asked).await.unwrap(),
+            HashSet::from([held.clone()])
+        );
+        assert!(
+            store
+                .existing_actions("another/namespace", &asked)
+                .await
+                .unwrap()
+                .is_empty()
         );
     }
 
