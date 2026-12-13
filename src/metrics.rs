@@ -37,6 +37,8 @@ pub struct Metrics {
     blob_pack_uploads: Counter,
     action_hits: Counter,
     action_batches: Counter,
+    action_batch_misses: Counter,
+    manifest_predictions_evicted: Counter,
     action_misses: Counter,
     action_commits: Counter,
     pack_requests: Family<OutcomeLabels, Counter>,
@@ -87,6 +89,18 @@ impl Metrics {
             "action_batches",
             "Batched action-result lookups answered by the service",
             action_batches.clone(),
+        );
+        let action_batch_misses = Counter::default();
+        registry.register(
+            "action_batch_misses",
+            "Action-result lookups in a batch that did not find a result, also counted in action_misses",
+            action_batch_misses.clone(),
+        );
+        let manifest_predictions_evicted = Counter::default();
+        registry.register(
+            "manifest_predictions_evicted",
+            "Predictions left out of a served action manifest because their result is gone",
+            manifest_predictions_evicted.clone(),
         );
         let action_hits = Counter::default();
         registry.register(
@@ -180,6 +194,8 @@ impl Metrics {
             blob_uploads,
             blob_pack_uploads,
             action_batches,
+            action_batch_misses,
+            manifest_predictions_evicted,
             action_hits,
             action_misses,
             action_commits,
@@ -233,6 +249,12 @@ impl Metrics {
         self.action_batches.inc();
         self.action_hits.inc_by(hits);
         self.action_misses.inc_by(misses);
+        self.action_batch_misses.inc_by(misses);
+    }
+
+    /// Record predictions a served manifest left out.
+    pub fn inc_evicted_predictions(&self, predictions: u64) {
+        self.manifest_predictions_evicted.inc_by(predictions);
     }
 
     /// Record one accepted pack upload and how many blobs it carried.

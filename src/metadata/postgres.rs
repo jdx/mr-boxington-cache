@@ -350,6 +350,54 @@ impl MetadataStore for PostgresMetadata {
             .collect()
     }
 
+    async fn held_actions(
+        &self,
+        namespace: &str,
+        actions: &[Digest],
+    ) -> anyhow::Result<Vec<Digest>> {
+        let actions = representable_digests(actions);
+        if actions.is_empty() {
+            return Ok(Vec::new());
+        }
+        let algorithms = actions
+            .iter()
+            .map(|(digest, _)| digest.algorithm.to_string())
+            .collect::<Vec<_>>();
+        let hashes = actions
+            .iter()
+            .map(|(digest, _)| digest.hash.clone())
+            .collect::<Vec<_>>();
+        let sizes = actions.iter().map(|(_, size)| *size).collect::<Vec<_>>();
+        // A correlated subquery for the same reason as `get_batch`: one
+        // primary-key probe per requested digest, never a scan of the table.
+        let rows = sqlx::query(
+            "SELECT ( \
+                 SELECT true \
+                 FROM action_results AS results \
+                 WHERE results.namespace = $1 \
+                   AND results.algorithm = requested.algorithm \
+                   AND results.hash = requested.hash \
+                   AND results.size = requested.size \
+             ) AS held \
+             FROM UNNEST($2::text[], $3::text[], $4::bigint[]) WITH ORDINALITY \
+                  AS requested(algorithm, hash, size, ordinality) \
+             ORDER BY requested.ordinality",
+        )
+        .bind(namespace)
+        .bind(algorithms)
+        .bind(hashes)
+        .bind(sizes)
+        .fetch_all(&self.pool)
+        .await?;
+        let mut held = Vec::new();
+        for ((digest, _), row) in actions.iter().zip(rows) {
+            if row.try_get::<Option<bool>, _>("held")?.is_some() {
+                held.push((*digest).clone());
+            }
+        }
+        Ok(held)
+    }
+
     async fn commit(
         &self,
         namespace: &str,
@@ -974,6 +1022,31 @@ mod tests {
         assert_eq!(
             before, after,
             "a blob served inside the refresh interval must cost no write"
+        );
+    }
+
+    #[tokio::test]
+    async fn held_actions_are_the_ones_with_a_result_in_the_namespace() {
+        let Some(store) = store().await else { return };
+        let held_in = namespace("held-actions");
+        let held = test_digest("a", 1);
+        let missing = test_digest("b", 2);
+        store
+            .commit(&held_in, &held, &action_result(&held, None))
+            .await
+            .unwrap();
+
+        let asked = [missing.clone(), held.clone()];
+        assert_eq!(
+            store.held_actions(&held_in, &asked).await.unwrap(),
+            vec![held]
+        );
+        assert!(
+            store
+                .held_actions(&namespace("held-elsewhere"), &asked)
+                .await
+                .unwrap()
+                .is_empty()
         );
     }
 

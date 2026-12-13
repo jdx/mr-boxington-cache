@@ -967,16 +967,61 @@ async fn get_action_manifest(
         .await
         .map_err(ApiError::internal)?
         .ok_or_else(|| ApiError::not_found("action manifest not found"))?;
+    let manifest = without_evicted_predictions(&state, &namespace, record.manifest).await?;
     // Canonical, not serde's field order: the digest a client checks a manifest
     // against is taken over canonical bytes, and `ActionPrediction` does not
     // declare its fields in the order the canonicalization scheme sorts them.
-    let body = canonical_json(&record.manifest).map_err(ApiError::internal)?;
+    let body = canonical_json(&manifest).map_err(ApiError::internal)?;
     Response::builder()
         .status(StatusCode::OK)
         .header(header::CONTENT_TYPE, TASK_ACTION_MANIFEST_MEDIA_TYPE)
+        // The stored manifest's tag even when predictions were left out: it
+        // is the precondition for replacing what is stored, and a client that
+        // merges what it read and publishes it drops them for good.
         .header(header::ETAG, quoted_etag(&record.etag))
         .body(Body::from(body))
         .map_err(ApiError::internal)
+}
+
+/// Prediction adapters whose `action` names a result this server holds.
+///
+/// Other adapters keep their data in the prediction itself, such as the
+/// compiler page map mbx carries under `compiler-pages`, so there is no result
+/// for them to lose.
+const RESULT_BACKED_ADAPTERS: [&str; 3] = ["rustc", "cc-path-binding-v3", "build-script"];
+
+/// Leave out predictions of results that have been evicted.
+///
+/// Publishing clients upload results before the manifest that predicts them,
+/// so a missing result is one that is gone. Its prediction would mostly cause
+/// lookups that miss, and it takes room in the manifest from live ones.
+async fn without_evicted_predictions(
+    state: &AppState,
+    namespace: &str,
+    mut manifest: TaskActionManifest,
+) -> Result<TaskActionManifest, ApiError> {
+    let result_backed = |adapter: &str| RESULT_BACKED_ADAPTERS.contains(&adapter);
+    let actions: Vec<Digest> = manifest
+        .predictions
+        .iter()
+        .filter(|prediction| result_backed(&prediction.adapter))
+        .map(|prediction| prediction.action.clone())
+        .collect();
+    let held: HashSet<Digest> = state
+        .metadata
+        .held_actions(namespace, &actions)
+        .await
+        .map_err(ApiError::internal)?
+        .into_iter()
+        .collect();
+    let before = manifest.predictions.len();
+    manifest.predictions.retain(|prediction| {
+        !result_backed(&prediction.adapter) || held.contains(&prediction.action)
+    });
+    state
+        .metrics
+        .inc_evicted_predictions((before - manifest.predictions.len()) as u64);
+    Ok(manifest)
 }
 
 async fn put_action_manifest(
@@ -2625,7 +2670,9 @@ mod tests {
     async fn serves_action_manifests_as_canonical_json() {
         let (app, _directory) = test_app().await;
         let task = "b".repeat(64);
-        let manifest = action_manifest(&task, &[b"first action", b"second action"]);
+        let mut manifest = action_manifest(&task, &[b"first action", b"second action"]);
+        manifest.predictions[0].action = commit_result(&app, b"first action").await;
+        manifest.predictions[1].action = commit_result(&app, b"second action").await;
         let key = manifest.selector_digest();
         let uri = format!(
             "/v1/action-manifests/{}/{}/{}",
@@ -3081,11 +3128,95 @@ mod tests {
         assert_eq!(response.status(), StatusCode::BAD_REQUEST);
     }
 
+    async fn commit_result(app: &Router, seed: &[u8]) -> Digest {
+        let action = upload_blob(app, &rustc_action(&digest(seed), 1)).await;
+        let stdout = upload_blob(app, &[seed, b" stdout"].concat()).await;
+        let metadata = upload_blob(app, &compiler_metadata("rustc", &stdout, &stdout, 1)).await;
+        let artifact = upload_blob(app, seed).await;
+        let output_root = upload_blob(app, &output_directory(&artifact)).await;
+        let uri = format!(
+            "/v1/action-results/{}/{}/{}",
+            action.algorithm, action.hash, action.size
+        );
+        let body = serde_json::to_vec(&ActionResult {
+            action: action.clone(),
+            metadata: Some(metadata),
+            output_root: Some(output_root),
+            version: 1,
+        })
+        .unwrap();
+        let response = app
+            .clone()
+            .oneshot(request("PUT", uri, Body::from(body)))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::CREATED);
+        action
+    }
+
+    #[tokio::test]
+    async fn manifests_leave_out_predictions_of_missing_results() {
+        let (app, _directory) = test_app().await;
+        let held = commit_result(&app, b"held").await;
+        let mut manifest = action_manifest(&"a".repeat(64), &[b"held", b"gone", b"page map"]);
+        manifest.predictions[0].action = held;
+        manifest.predictions[2].adapter = "compiler-pages".into();
+        let key = manifest.selector_digest();
+        let uri = format!(
+            "/v1/action-manifests/{}/{}/{}",
+            key.algorithm, key.hash, key.size
+        );
+        let response = app
+            .clone()
+            .oneshot(request(
+                "PUT",
+                uri.clone(),
+                Body::from(serde_json::to_vec(&manifest).unwrap()),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::CREATED);
+        let etag = response.headers()[header::ETAG].clone();
+
+        let response = app
+            .clone()
+            .oneshot(request("GET", uri.clone(), Body::empty()))
+            .await
+            .unwrap();
+        assert_eq!(response.headers()[header::ETAG], etag);
+        let served: TaskActionManifest =
+            serde_json::from_slice(&response.into_body().collect().await.unwrap().to_bytes())
+                .unwrap();
+        manifest.predictions.remove(1);
+        assert_eq!(served, manifest);
+
+        // The tag still conditions a replacement of what is stored.
+        let mut update = request("PUT", uri, Body::from(serde_json::to_vec(&served).unwrap()));
+        update.headers_mut().remove(header::IF_NONE_MATCH);
+        update.headers_mut().insert(header::IF_MATCH, etag);
+        assert_eq!(
+            app.oneshot(update).await.unwrap().status(),
+            StatusCode::NO_CONTENT
+        );
+    }
+
     #[tokio::test]
     async fn action_manifests_use_optimistic_concurrency() {
         let (app, _directory) = test_app().await;
-        let task = "a".repeat(64);
-        let first = action_manifest(&task, &[b"first action"]);
+        let mut manifests = [
+            action_manifest(&"a".repeat(64), &[b"first action"]),
+            action_manifest(&"a".repeat(64), &[b"first action", b"second action"]),
+        ];
+        let actions = [
+            commit_result(&app, b"first action").await,
+            commit_result(&app, b"second action").await,
+        ];
+        for manifest in &mut manifests {
+            for (prediction, action) in manifest.predictions.iter_mut().zip(&actions) {
+                prediction.action = action.clone();
+            }
+        }
+        let [first, second] = manifests;
         let key = first.selector_digest();
         let uri = format!(
             "/v1/action-manifests/{}/{}/{}",
@@ -3111,7 +3242,6 @@ mod tests {
         assert_eq!(response.status(), StatusCode::OK);
         assert_eq!(response.headers()[header::ETAG], first_etag);
 
-        let second = action_manifest(&task, &[b"first action", b"second action"]);
         let mut update = request(
             "PUT",
             uri.clone(),

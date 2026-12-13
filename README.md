@@ -282,6 +282,8 @@ Servers advertising `features.blob_pack_uploads` accept the same framing in the 
 
 Servers advertising `features.action_batch` answer `POST /v1/action-results:batch`, which takes the same digest-list JSON as `blobs:missing` and returns `application/vnd.mbx.cache-action-result-batch.v1+json`. The response carries only the results this namespace holds, in no particular order and at most once each, so clients bind each record to its request by the action digest inside it rather than by position. The request is bounded by `limits.max_batch_items`.
 
+`GET /v1/action-manifests/...` leaves out `rustc`, `cc` and build-script predictions whose action result the server no longer holds. The `ETag` still names the stored manifest, so it works as the `If-Match` value of the next publication, which replaces the stored manifest without the dropped predictions.
+
 `GET /v1/capabilities` advertises the action kinds and exact schema versions accepted by the server. Action-result keys use BLAKE3. The server accepts task, rustc, and cc action schema version 1, build-script action schema version 2, and metadata schema version 1 for every kind. Rustc, cc, and build-script results require an output directory tree plus metadata referencing raw stdout and stderr blobs so clients can replay diagnostics byte-for-byte.
 
 ## Operations
@@ -343,6 +345,8 @@ The OpenMetrics endpoint exposes the existing action and blob counters plus deta
 - requested payload bytes and payload bytes actually streamed
 - end-to-end response-body duration and time to first byte
 - namespace visibility-query duration
+- batched lookups that missed (`action_batch_misses`, a subset of `action_misses`), which include a build's speculative prefetch
+- predictions left out of served manifests (`manifest_predictions_evicted`)
 - blob-store GET count and response-header latency by `hit`, `missing`, or `error` outcome
 - the running package version and build revision
 
