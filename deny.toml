@@ -24,20 +24,3 @@ allow = [
 
 [advisories]
 yanked = "deny"
-ignore = [
-  # Marvin Attack: timing sidechannel in `rsa`. Reachable only from the
-  # `rsa` dev-dependency, which signs RSA keys for the OIDC test fixtures --
-  # it is not in the shipped server. Upstream has no patched release ("No
-  # safe upgrade is available"), so there is nothing to upgrade to and the
-  # alternative is dropping RSA coverage from the tests. Revisit when
-  # RustCrypto/RSA#626 lands a constant-time implementation.
-  "RUSTSEC-2023-0071",
-  # chrono is unmaintained, all versions affected, and "No safe upgrade is
-  # available". Transitive via object_store and sqlx-core; revisit when both
-  # move off chrono.
-  "RUSTSEC-2026-0543",
-  # humantime is unmaintained, all versions affected, and "No safe upgrade is
-  # available". Transitive via object_store; revisit when object_store moves
-  # off humantime, independently of chrono.
-  "RUSTSEC-2026-0542",
-]
