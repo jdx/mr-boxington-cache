@@ -366,7 +366,15 @@ async fn put_blob(
         return Err(ApiError::too_large("blob exceeds configured limit"));
     }
     if holds_blob(&state, &namespace, &digest).await {
-        discard_body(body, digest.size).await?;
+        discard_body(body, &digest).await?;
+        // A lifecycle rule can expire the object while the body arrives, and
+        // there is no copy left to store: fail so the client sends it again.
+        if !holds_blob(&state, &namespace, &digest).await {
+            forget_missing_blob(state.metadata.as_ref(), &namespace, &digest).await;
+            return Err(ApiError::unavailable(
+                "blob left storage during the upload, retry",
+            ));
+        }
         state
             .metadata
             .register_blob(&namespace, &digest, PutOutcome::AlreadyExists)
@@ -459,21 +467,36 @@ async fn holds_blob(state: &AppState, namespace: &str, digest: &Digest) -> bool 
     })
 }
 
-/// Read an upload that is not needed, holding it to its declared size.
+/// Verify an upload that is not needed, without spooling it.
 ///
 /// The body is still consumed: answering with it unread can reset the
 /// connection before the client reads the answer.
-async fn discard_body(body: Body, declared: u64) -> Result<(), ApiError> {
+async fn discard_body(body: Body, digest: &Digest) -> Result<(), ApiError> {
+    let algorithm = digest.algorithm_kind().map_err(ApiError::bad_request)?;
     let mut stream = body.into_data_stream();
     let mut size = 0_u64;
+    let mut blake3 = blake3::Hasher::new();
+    let mut sha256 = sha2::Sha256::new();
     while let Some(chunk) = stream.next().await {
         let chunk = chunk.map_err(|error| ApiError::bad_request(error.to_string()))?;
         size = size.saturating_add(chunk.len() as u64);
-        if size > declared {
+        if size > digest.size {
             return Err(ApiError::too_large("blob exceeds declared size"));
         }
+        match algorithm {
+            Algorithm::Blake3 => {
+                blake3.update(&chunk);
+            }
+            Algorithm::Sha256 => {
+                sha256.update(&chunk);
+            }
+        }
     }
-    if size != declared {
+    let actual_hash = match algorithm {
+        Algorithm::Blake3 => blake3.finalize().to_hex().to_string(),
+        Algorithm::Sha256 => hex::encode(sha256.finalize()),
+    };
+    if size != digest.size || actual_hash != digest.hash {
         return Err(ApiError::bad_request(
             "content does not match the requested digest",
         ));
@@ -2269,6 +2292,7 @@ mod tests {
             ("held blob", StatusCode::NO_CONTENT),
             ("held blob and more", StatusCode::PAYLOAD_TOO_LARGE),
             ("held", StatusCode::BAD_REQUEST),
+            ("HELD BLOB", StatusCode::BAD_REQUEST),
         ] {
             let response = app
                 .clone()
@@ -2298,6 +2322,24 @@ mod tests {
         let digest = upload_blob(&app, b"lost blob").await;
         std::fs::remove_file(blob_path(directory.path(), &digest)).unwrap();
         upload_blob(&app, b"lost blob").await;
+    }
+
+    #[tokio::test]
+    async fn refuses_to_acknowledge_a_held_blob_that_expires_mid_upload() {
+        let (app, directory) = test_app().await;
+        let digest = upload_blob(&app, b"expiring blob").await;
+        let path = blob_path(directory.path(), &digest);
+        let body = Body::from_stream(stream::once(async move {
+            std::fs::remove_file(path).unwrap();
+            Ok::<_, std::io::Error>(Bytes::from_static(b"expiring blob"))
+        }));
+        let response = app
+            .clone()
+            .oneshot(request("PUT", blob_uri(&digest), body))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+        upload_blob(&app, b"expiring blob").await;
     }
 
     #[tokio::test]
