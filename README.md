@@ -307,6 +307,11 @@ a client that cannot fetch a blob treats the action as a miss. A read that
 finds a listed blob gone from storage drops that namespace's row for it, so the
 next missing-blob query reports it and the client uploads it again.
 
+S3 stores blobs of 64 MiB or more as multipart uploads. Besides reading and
+writing objects, the server's role needs `s3:AbortMultipartUpload` to discard an
+upload that fails. A replica that stops mid-upload cannot, so add an
+`AbortIncompleteMultipartUpload` rule to the bucket's lifecycle policy as well.
+
 Run multiple stateless replicas against the same PostgreSQL database and object
 store. Readiness and liveness probes use `/v1/status`. Scrape `/metrics` with
 Prometheus.

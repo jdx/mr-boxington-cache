@@ -365,7 +365,32 @@ async fn put_blob(
     if digest.size > state.max_blob_bytes {
         return Err(ApiError::too_large("blob exceeds configured limit"));
     }
-    let _spool = state.spool.reserve(digest.size)?;
+    if holds_blob(&state, &namespace, &digest).await {
+        discard_body(body, &digest).await?;
+        // A lifecycle rule can expire the object while the body arrives, and
+        // there is no copy left to store: fail so the client sends it again.
+        // Only a definite absence drops the row. A check that fails says
+        // nothing about the object.
+        if !state
+            .blobs
+            .contains(&digest)
+            .await
+            .map_err(ApiError::internal)?
+        {
+            forget_missing_blob(state.metadata.as_ref(), &namespace, &digest).await;
+            return Err(ApiError::unavailable(
+                "blob left storage during the upload, retry",
+            ));
+        }
+        state
+            .metadata
+            .register_blob(&namespace, &digest, PutOutcome::AlreadyExists)
+            .await
+            .map_err(ApiError::internal)?;
+        state.metrics.inc_blob_upload();
+        return Ok(StatusCode::NO_CONTENT);
+    }
+    let spool = state.spool.reserve(digest.size)?;
     let temp = NamedTempFile::new().map_err(ApiError::internal)?;
     let path = temp.path().to_owned();
     let mut file = tokio::fs::File::create(&path)
@@ -405,21 +430,85 @@ async fn put_blob(
             "content does not match the requested digest",
         ));
     }
-    let outcome = state
-        .blobs
-        .put(&digest, &path)
-        .await
-        .map_err(ApiError::internal)?;
-    state
-        .metadata
-        .register_blob(&namespace, &digest, outcome)
-        .await
-        .map_err(ApiError::internal)?;
-    state.metrics.inc_blob_upload();
+    // Spawned so that a client which stops waiting does not cut the store off:
+    // what it sent is kept, and its retry is answered without storing it again.
+    let outcome = tokio::spawn(async move {
+        let outcome = state
+            .blobs
+            .put(&digest, temp.path())
+            .await
+            .map_err(ApiError::internal)?;
+        state
+            .metadata
+            .register_blob(&namespace, &digest, outcome)
+            .await
+            .map_err(ApiError::internal)?;
+        state.metrics.inc_blob_upload();
+        // Released only after the file it accounts for is gone.
+        drop(temp);
+        drop(spool);
+        Ok::<_, ApiError>(outcome)
+    })
+    .await
+    .map_err(ApiError::internal)??;
     Ok(match outcome {
         PutOutcome::Created => StatusCode::CREATED,
         PutOutcome::AlreadyExists => StatusCode::NO_CONTENT,
     })
+}
+
+/// Whether this namespace already holds the blob and storage still has it.
+///
+/// Only the namespace's own uploads count, so knowing a digest grants nothing.
+/// Any failure answers no, which leaves the upload to proceed as usual.
+async fn holds_blob(state: &AppState, namespace: &str, digest: &Digest) -> bool {
+    let held = async {
+        Ok::<_, anyhow::Error>(
+            state.metadata.blob_visible(namespace, digest).await?
+                && state.blobs.contains(digest).await?,
+        )
+    };
+    held.await.unwrap_or_else(|error| {
+        tracing::warn!(%error, "could not check for a held blob");
+        false
+    })
+}
+
+/// Verify an upload that is not needed, without spooling it.
+///
+/// The body is still consumed: answering with it unread can reset the
+/// connection before the client reads the answer.
+async fn discard_body(body: Body, digest: &Digest) -> Result<(), ApiError> {
+    let algorithm = digest.algorithm_kind().map_err(ApiError::bad_request)?;
+    let mut stream = body.into_data_stream();
+    let mut size = 0_u64;
+    let mut blake3 = blake3::Hasher::new();
+    let mut sha256 = sha2::Sha256::new();
+    while let Some(chunk) = stream.next().await {
+        let chunk = chunk.map_err(|error| ApiError::bad_request(error.to_string()))?;
+        size = size.saturating_add(chunk.len() as u64);
+        if size > digest.size {
+            return Err(ApiError::too_large("blob exceeds declared size"));
+        }
+        match algorithm {
+            Algorithm::Blake3 => {
+                blake3.update(&chunk);
+            }
+            Algorithm::Sha256 => {
+                sha256.update(&chunk);
+            }
+        }
+    }
+    let actual_hash = match algorithm {
+        Algorithm::Blake3 => blake3.finalize().to_hex().to_string(),
+        Algorithm::Sha256 => hex::encode(sha256.finalize()),
+    };
+    if size != digest.size || actual_hash != digest.hash {
+        return Err(ApiError::bad_request(
+            "content does not match the requested digest",
+        ));
+    }
+    Ok(())
 }
 
 #[derive(Serialize)]
@@ -2195,6 +2284,124 @@ mod tests {
         );
     }
 
+    fn blob_uri(digest: &Digest) -> String {
+        format!(
+            "/v1/blobs/{}/{}/{}",
+            digest.algorithm, digest.hash, digest.size
+        )
+    }
+
+    #[tokio::test]
+    async fn answers_a_held_blob_without_storing_it_again() {
+        let (app, store, _directory) = app_with_slow_store(Default::default(), None).await;
+        let digest = upload_blob(&app, b"held blob").await;
+        for (body, expected) in [
+            ("held blob", StatusCode::NO_CONTENT),
+            ("held blob and more", StatusCode::PAYLOAD_TOO_LARGE),
+            ("held", StatusCode::BAD_REQUEST),
+            ("HELD BLOB", StatusCode::BAD_REQUEST),
+        ] {
+            let response = app
+                .clone()
+                .oneshot(request("PUT", blob_uri(&digest), Body::from(body)))
+                .await
+                .unwrap();
+            assert_eq!(response.status(), expected, "{body}");
+        }
+        assert_eq!(store.started.load(std::sync::atomic::Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn verifies_a_blob_another_namespace_holds() {
+        let (app, _directory) = test_app().await;
+        let digest = upload_blob(&app, b"held blob").await;
+        let mut other = request("PUT", blob_uri(&digest), Body::from("wrong one"));
+        other
+            .headers_mut()
+            .insert("mbx-cache-namespace", "other/project".parse().unwrap());
+        let response = app.oneshot(other).await.unwrap();
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    }
+
+    #[tokio::test]
+    async fn stores_a_held_blob_again_when_storage_lost_it() {
+        let (app, directory) = test_app().await;
+        let digest = upload_blob(&app, b"lost blob").await;
+        std::fs::remove_file(blob_path(directory.path(), &digest)).unwrap();
+        upload_blob(&app, b"lost blob").await;
+    }
+
+    #[tokio::test]
+    async fn refuses_to_acknowledge_a_held_blob_that_expires_mid_upload() {
+        let (app, directory) = test_app().await;
+        let digest = upload_blob(&app, b"expiring blob").await;
+        let path = blob_path(directory.path(), &digest);
+        let body = Body::from_stream(stream::once(async move {
+            std::fs::remove_file(path).unwrap();
+            Ok::<_, std::io::Error>(Bytes::from_static(b"expiring blob"))
+        }));
+        let response = app
+            .clone()
+            .oneshot(request("PUT", blob_uri(&digest), body))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+        upload_blob(&app, b"expiring blob").await;
+    }
+
+    #[tokio::test]
+    async fn keeps_a_held_blob_when_checking_storage_again_fails() {
+        let (app, directory) = test_app().await;
+        let digest = upload_blob(&app, b"unreadable blob").await;
+        let parent = blob_path(directory.path(), &digest)
+            .parent()
+            .unwrap()
+            .to_owned();
+        // A file where the blob's directory was makes the check fail with
+        // something other than "not found".
+        let body = Body::from_stream(stream::once(async move {
+            std::fs::remove_dir_all(&parent).unwrap();
+            std::fs::write(&parent, b"").unwrap();
+            Ok::<_, std::io::Error>(Bytes::from_static(b"unreadable blob"))
+        }));
+        let response = app
+            .clone()
+            .oneshot(request("PUT", blob_uri(&digest), body))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+        let response = app
+            .oneshot(request(
+                "POST",
+                "/v1/blobs:missing".into(),
+                Body::from(serde_json::json!({ "digests": [digest] }).to_string()),
+            ))
+            .await
+            .unwrap();
+        let body = response.into_body().collect().await.unwrap().to_bytes();
+        assert_eq!(&body[..], br#"{"missing":[]}"#);
+    }
+
+    #[tokio::test]
+    async fn finishes_storing_a_blob_whose_client_gave_up() {
+        let (app, store, _directory) =
+            app_with_slow_store(std::time::Duration::from_millis(50), None).await;
+        let digest = digest(b"abandoned blob");
+        let upload = tokio::spawn(app.clone().oneshot(request(
+            "PUT",
+            blob_uri(&digest),
+            Body::from("abandoned blob"),
+        )));
+        while store.started.load(std::sync::atomic::Ordering::SeqCst) == 0 {
+            tokio::task::yield_now().await;
+        }
+        upload.abort();
+        while store.finished.load(std::sync::atomic::Ordering::SeqCst) == 0 {
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+        assert!(store.contains(&digest).await.unwrap());
+    }
+
     #[tokio::test]
     async fn streams_and_validates_blobs() {
         let (app, _directory) = test_app().await;
@@ -2849,6 +3056,10 @@ mod tests {
     impl BlobStore for SlowStore {
         async fn get(&self, digest: &Digest) -> anyhow::Result<Option<crate::storage::Blob>> {
             self.inner.get(digest).await
+        }
+
+        async fn contains(&self, digest: &Digest) -> anyhow::Result<bool> {
+            self.inner.contains(digest).await
         }
 
         async fn put(

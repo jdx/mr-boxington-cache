@@ -34,6 +34,8 @@ pub enum PutOutcome {
 #[async_trait]
 pub trait BlobStore: Send + Sync {
     async fn get(&self, digest: &Digest) -> anyhow::Result<Option<Blob>>;
+    /// Whether storage holds the whole blob, without reading it.
+    async fn contains(&self, digest: &Digest) -> anyhow::Result<bool>;
     async fn put(&self, digest: &Digest, source: &Path) -> anyhow::Result<PutOutcome>;
 }
 

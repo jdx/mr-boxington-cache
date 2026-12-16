@@ -50,6 +50,14 @@ impl BlobStore for FilesystemStore {
         }))
     }
 
+    async fn contains(&self, digest: &Digest) -> anyhow::Result<bool> {
+        match tokio::fs::metadata(self.path(digest)?).await {
+            Ok(metadata) => Ok(metadata.len() == digest.size),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+            Err(error) => Err(error.into()),
+        }
+    }
+
     async fn put(&self, digest: &Digest, source: &Path) -> anyhow::Result<PutOutcome> {
         let destination = self.path(digest)?;
         if tokio::fs::try_exists(&destination).await? {
