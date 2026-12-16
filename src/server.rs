@@ -369,7 +369,14 @@ async fn put_blob(
         discard_body(body, &digest).await?;
         // A lifecycle rule can expire the object while the body arrives, and
         // there is no copy left to store: fail so the client sends it again.
-        if !holds_blob(&state, &namespace, &digest).await {
+        // Only a definite absence drops the row. A check that fails says
+        // nothing about the object.
+        if !state
+            .blobs
+            .contains(&digest)
+            .await
+            .map_err(ApiError::internal)?
+        {
             forget_missing_blob(state.metadata.as_ref(), &namespace, &digest).await;
             return Err(ApiError::unavailable(
                 "blob left storage during the upload, retry",
@@ -2340,6 +2347,39 @@ mod tests {
             .unwrap();
         assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
         upload_blob(&app, b"expiring blob").await;
+    }
+
+    #[tokio::test]
+    async fn keeps_a_held_blob_when_checking_storage_again_fails() {
+        let (app, directory) = test_app().await;
+        let digest = upload_blob(&app, b"unreadable blob").await;
+        let parent = blob_path(directory.path(), &digest)
+            .parent()
+            .unwrap()
+            .to_owned();
+        // A file where the blob's directory was makes the check fail with
+        // something other than "not found".
+        let body = Body::from_stream(stream::once(async move {
+            std::fs::remove_dir_all(&parent).unwrap();
+            std::fs::write(&parent, b"").unwrap();
+            Ok::<_, std::io::Error>(Bytes::from_static(b"unreadable blob"))
+        }));
+        let response = app
+            .clone()
+            .oneshot(request("PUT", blob_uri(&digest), body))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+        let response = app
+            .oneshot(request(
+                "POST",
+                "/v1/blobs:missing".into(),
+                Body::from(serde_json::json!({ "digests": [digest] }).to_string()),
+            ))
+            .await
+            .unwrap();
+        let body = response.into_body().collect().await.unwrap().to_bytes();
+        assert_eq!(&body[..], br#"{"missing":[]}"#);
     }
 
     #[tokio::test]
