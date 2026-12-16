@@ -138,6 +138,20 @@ pub struct RustcLinkerIdentity {
     pub deployment_target: Option<String>,
 }
 
+/// A `cargo doc` descriptor. Unlike the other compiler actions, mbx names its
+/// adapter under `adapter` and declares no `kind`.
+#[derive(Debug, Clone, Deserialize)]
+pub struct RustdocAction {
+    pub version: u8,
+    pub adapter: String,
+    pub rustdoc: String,
+    pub arguments: Vec<String>,
+    pub environment: BTreeMap<String, String>,
+    /// Source and dependency content keyed by portable path. Like rustc inputs,
+    /// these digests are not CAS references.
+    pub inputs: BTreeMap<String, Digest>,
+}
+
 #[derive(Debug, Clone, Deserialize)]
 pub struct CcAction {
     pub version: u8,
@@ -384,6 +398,21 @@ impl RustcLinkerIdentity {
                 .deployment_target
                 .as_deref()
                 .is_none_or(|value| !value.is_empty() && valid_string(value))
+    }
+}
+
+impl RustdocAction {
+    pub fn validate(&self) -> bool {
+        self.version == 1
+            && self.adapter == "rustdoc"
+            && !self.rustdoc.is_empty()
+            && valid_string(&self.rustdoc)
+            && valid_strings(&self.arguments)
+            && valid_string_map(&self.environment)
+            && !self.inputs.is_empty()
+            && self.inputs.iter().all(|(path, digest)| {
+                !path.is_empty() && valid_string(path) && digest.validate().is_ok()
+            })
     }
 }
 
