@@ -162,6 +162,7 @@ jobs:
     env:
       MBX_CACHE_TEST_AZURITE: "1"
       MBX_CACHE_TEST_DATABASE_URL: postgres://cache:cache@127.0.0.1:5432/cache
+      MBX_CACHE_TEST_S3_ENDPOINT: http://127.0.0.1:5000
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -186,6 +187,12 @@ jobs:
             sleep 1
           done
           exit 1
+      - name: Start an S3 test server
+        run: |
+          docker run --detach --name mbx-cache-moto --publish 5000:5000 \
+            motoserver/moto@sha256:9d6a02f85c40484818cece7a5f54cb27ca4a5eabcfe395c8da1462dcd4997219
+          curl --silent --output /dev/null --retry 30 --retry-delay 1 --retry-all-errors \
+            http://127.0.0.1:5000/
       - run: cargo fmt --check
       - run: cargo clippy --all-targets --all-features -- -D warnings
       - run: cargo test --all-features

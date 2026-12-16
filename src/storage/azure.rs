@@ -105,6 +105,14 @@ impl BlobStore for AzureStore {
         Ok(Some(Blob { size, stream }))
     }
 
+    async fn contains(&self, digest: &Digest) -> anyhow::Result<bool> {
+        match self.store.head(&self.key(digest)).await {
+            Ok(meta) => Ok(meta.size == digest.size),
+            Err(Error::NotFound { .. }) => Ok(false),
+            Err(error) => Err(error.into()),
+        }
+    }
+
     async fn put(&self, digest: &Digest, source: &Path) -> anyhow::Result<PutOutcome> {
         let destination_key = self.key(digest);
         if digest.size == 0 {
