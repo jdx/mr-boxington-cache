@@ -301,6 +301,7 @@ async fn capabilities(State(state): State<AppState>) -> impl IntoResponse {
         ),
         ("cc".into(), ActionKindCapability::new(1, 1)),
         ("rustc".into(), ActionKindCapability::new(1, 1)),
+        ("rustdoc".into(), ActionKindCapability::new(1, 1)),
         ("task".into(), ActionKindCapability::new(1, 1)),
     ]);
     let mut features = CapabilityFeatures::default();
@@ -1182,6 +1183,7 @@ enum ActionKind {
     BuildScript,
     Cc,
     Rustc,
+    Rustdoc,
     Task,
 }
 
@@ -1208,11 +1210,16 @@ async fn validate_action_descriptor(
     let object = value
         .as_object()
         .ok_or_else(|| ApiError::unprocessable("action descriptor must be a JSON object"))?;
-    let kind = object
-        .get("kind")
-        .and_then(serde_json::Value::as_str)
-        .ok_or_else(|| ApiError::unprocessable("action descriptor kind is required"))?
-        .to_owned();
+    // Every released mbx describes a rustdoc action by its `adapter` alone.
+    let kind = match object.get("kind") {
+        None if object.get("adapter").and_then(serde_json::Value::as_str) == Some("rustdoc") => {
+            "rustdoc"
+        }
+        kind => kind
+            .and_then(serde_json::Value::as_str)
+            .ok_or_else(|| ApiError::unprocessable("action descriptor kind is required"))?,
+    }
+    .to_owned();
     let version = object
         .get("version")
         .and_then(serde_json::Value::as_u64)
@@ -1222,6 +1229,7 @@ async fn validate_action_descriptor(
         "cc" => validate_cc_action(value, version),
         "task" => validate_task_action(value, version),
         "rustc" => validate_rustc_action(value, version),
+        "rustdoc" => validate_rustdoc_action(value, version),
         _ => Err(ApiError::unprocessable(format!(
             "unsupported action kind {kind:?}"
         ))),
@@ -1319,6 +1327,20 @@ fn validate_rustc_action(value: serde_json::Value, version: u64) -> Result<Actio
     Ok(ActionKind::Rustc)
 }
 
+fn validate_rustdoc_action(value: serde_json::Value, version: u64) -> Result<ActionKind, ApiError> {
+    if version != 1 {
+        return Err(ApiError::unprocessable(format!(
+            "unsupported rustdoc action schema {version}"
+        )));
+    }
+    let action = serde_json::from_value::<crate::model::RustdocAction>(value)
+        .map_err(|error| ApiError::unprocessable(format!("invalid rustdoc action: {error}")))?;
+    if !action.validate() {
+        return Err(ApiError::unprocessable("invalid rustdoc action values"));
+    }
+    Ok(ActionKind::Rustdoc)
+}
+
 async fn validate_client_metadata(
     state: &AppState,
     namespace: &str,
@@ -1340,7 +1362,8 @@ async fn validate_client_metadata(
     let expected_kind = match action_kind {
         ActionKind::BuildScript => "build-script",
         ActionKind::Cc => "cc",
-        ActionKind::Rustc => "rustc",
+        // mbx stores rustdoc diagnostics in the rustc metadata envelope.
+        ActionKind::Rustc | ActionKind::Rustdoc => "rustc",
         ActionKind::Task => "task",
     };
     if kind != expected_kind {
@@ -1354,7 +1377,9 @@ async fn validate_client_metadata(
             validate_build_script_metadata(state, namespace, value, version).await
         }
         ActionKind::Cc => validate_cc_metadata(state, namespace, value, version).await,
-        ActionKind::Rustc => validate_rustc_metadata(state, namespace, value, version).await,
+        ActionKind::Rustc | ActionKind::Rustdoc => {
+            validate_rustc_metadata(state, namespace, value, version).await
+        }
     }
 }
 
@@ -1898,6 +1923,17 @@ mod tests {
             "inputs":{"${workspace}/build.rs":{"kind":"missing"}},
             "kind":"build-script",
             "out_dir":null,
+            "version":version
+        }))
+    }
+
+    fn rustdoc_action(input: &Digest, version: u8) -> Vec<u8> {
+        canonical(serde_json::json!({
+            "adapter":"rustdoc",
+            "arguments":["--crate-name","widget"],
+            "environment":{},
+            "inputs":{"${workspace}/src/lib.rs":input},
+            "rustdoc":"rustdoc 1.100.0",
             "version":version
         }))
     }
@@ -2538,6 +2574,8 @@ mod tests {
         assert_eq!(body["action_kinds"]["cc"]["metadata_schema"], 1);
         assert_eq!(body["action_kinds"]["rustc"]["action_schema"], 1);
         assert_eq!(body["action_kinds"]["rustc"]["metadata_schema"], 1);
+        assert_eq!(body["action_kinds"]["rustdoc"]["action_schema"], 1);
+        assert_eq!(body["action_kinds"]["rustdoc"]["metadata_schema"], 1);
         assert_eq!(body["features"]["blob_packs"], true);
         assert_eq!(body["features"]["blob_pack_uploads"], true);
         assert_eq!(body["features"]["action_batch"], true);
@@ -3484,6 +3522,11 @@ mod tests {
                 "build-script",
                 include_bytes!("../tests/fixtures/client-actions/build-script-mbx-1.31.0.json"),
             ),
+            (
+                // Rustdoc diagnostics travel in rustc metadata.
+                "rustc",
+                include_bytes!("../tests/fixtures/client-actions/rustdoc-mbx-2.2.0.json"),
+            ),
         ] {
             let (app, _directory) = test_app().await;
             assert_eq!(
@@ -3551,6 +3594,18 @@ mod tests {
                 "unsupported rustc action schema 2",
             ),
             (cc_action(&source, 2), "unsupported cc action schema 2"),
+            (
+                rustdoc_action(&source, 2),
+                "unsupported rustdoc action schema 2",
+            ),
+            (
+                canonical(serde_json::json!({"adapter":"rustdoc","version":1})),
+                "invalid rustdoc action: missing field `rustdoc`",
+            ),
+            (
+                canonical(serde_json::json!({"adapter":"linker","version":1})),
+                "action descriptor kind is required",
+            ),
         ] {
             let action = upload_blob(&app, &action).await;
             let uri = format!(

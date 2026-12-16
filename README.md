@@ -284,7 +284,7 @@ Servers advertising `features.action_batch` answer `POST /v1/action-results:batc
 
 `GET /v1/action-manifests/...` leaves out `rustc`, `cc` and build-script predictions whose action result the server no longer holds. The `ETag` still names the stored manifest, so it works as the `If-Match` value of the next publication, which replaces the stored manifest without the dropped predictions.
 
-`GET /v1/capabilities` advertises the action kinds and exact schema versions accepted by the server. Action-result keys use BLAKE3. The server accepts task, rustc, and cc action schema version 1, build-script action schema version 2, and metadata schema version 1 for every kind. Rustc, cc, and build-script results require an output directory tree plus metadata referencing raw stdout and stderr blobs so clients can replay diagnostics byte-for-byte.
+`GET /v1/capabilities` advertises the action kinds and exact schema versions accepted by the server. Action-result keys use BLAKE3. The server accepts task, rustc, rustdoc, and cc action schema version 1, build-script action schema versions 2 through 6, and metadata schema version 1 for every kind. Rustc, rustdoc, cc, and build-script results require an output directory tree plus metadata referencing raw stdout and stderr blobs so clients can replay diagnostics byte-for-byte. A rustdoc descriptor names itself with `"adapter": "rustdoc"` in place of `kind`, and its metadata uses the rustc envelope.
 
 ## Operations
 
