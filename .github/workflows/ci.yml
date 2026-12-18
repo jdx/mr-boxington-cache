@@ -138,7 +138,7 @@ jobs:
       - run: mise x hk -- hk check --all
         env:
           # online checks (vulnerable, impostor and stale action refs) run in CI only
-          JACTIONLINT_ONLINE: 1
+          ARBITRE_ONLINE: 1
           GITHUB_TOKEN: ${{ github.token }}
   test:
     runs-on: ubuntu-latest
