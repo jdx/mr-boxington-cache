@@ -1934,9 +1934,9 @@ dependencies = [
 
 [[package]]
 name = "mbx-cache-protocol"
-version = "0.5.23"
+version = "0.5.24"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "be4a7f124359f10935f7c1afe21c082d76e93ccd1089f2f80e747fb4ff67695d"
+checksum = "e2cf6b32c1de73ca806ef2922f4987956de746c930e173e90a912da1dc695299"
 dependencies = [
  "blake3",
  "eyre",
