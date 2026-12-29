@@ -32,11 +32,11 @@ pub struct S3Store {
 }
 
 impl S3Store {
-    pub async fn new(config: &Config) -> anyhow::Result<Self> {
+    pub async fn new(config: &Config) -> jdx_err::Result<Self> {
         let bucket = config
             .s3_bucket
             .clone()
-            .ok_or_else(|| anyhow::anyhow!("--s3-bucket is required with S3 storage"))?;
+            .ok_or_else(|| jdx_err::err!("--s3-bucket is required with S3 storage"))?;
         let mut loader = aws_config::defaults(aws_config::BehaviorVersion::latest())
             .region(aws_config::Region::new(config.s3_region.clone()));
         if let Some(endpoint) = &config.s3_endpoint {
@@ -59,7 +59,7 @@ impl S3Store {
         format!("{}/blobs/{}", self.prefix, digest.key())
     }
 
-    async fn put_multipart(&self, digest: &Digest, source: &Path) -> anyhow::Result<PutOutcome> {
+    async fn put_multipart(&self, digest: &Digest, source: &Path) -> jdx_err::Result<PutOutcome> {
         // S3 refuses a conditional write only after receiving all of it, so ask
         // first. An error here, such as the 403 a role without `s3:ListBucket`
         // gets for a missing key, leaves the upload to decide.
@@ -77,7 +77,7 @@ impl S3Store {
             .await?;
         let upload_id = upload
             .upload_id()
-            .ok_or_else(|| anyhow::anyhow!("S3 multipart upload has no upload ID"))?;
+            .ok_or_else(|| jdx_err::err!("S3 multipart upload has no upload ID"))?;
         let result = self.upload_parts(digest, source, &key, upload_id).await;
         if !matches!(result, Ok(PutOutcome::Created))
             && let Err(error) = self
@@ -113,7 +113,7 @@ impl S3Store {
         source: &Path,
         key: &str,
         upload_id: &str,
-    ) -> anyhow::Result<PutOutcome> {
+    ) -> jdx_err::Result<PutOutcome> {
         let part_bytes = self.part_bytes.max(digest.size.div_ceil(MAX_PARTS));
         let parts = stream::iter(0..digest.size.div_ceil(part_bytes))
             .map(|index| async move {
@@ -136,7 +136,7 @@ impl S3Store {
                     .body(body)
                     .send()
                     .await?;
-                anyhow::Ok(
+                jdx_err::Ok(
                     CompletedPart::builder()
                         .part_number(number)
                         .set_e_tag(part.e_tag)
@@ -183,7 +183,7 @@ impl S3Store {
 
 #[async_trait]
 impl BlobStore for S3Store {
-    async fn get(&self, digest: &Digest) -> anyhow::Result<Option<Blob>> {
+    async fn get(&self, digest: &Digest) -> jdx_err::Result<Option<Blob>> {
         let output = match self
             .client
             .get_object()
@@ -213,12 +213,12 @@ impl BlobStore for S3Store {
         let size = output
             .content_length()
             .and_then(|size| u64::try_from(size).ok())
-            .ok_or_else(|| anyhow::anyhow!("S3 object response is missing content length"))?;
+            .ok_or_else(|| jdx_err::err!("S3 object response is missing content length"))?;
         let stream = ReaderStream::new(output.body.into_async_read()).boxed();
         Ok(Some(Blob { size, stream }))
     }
 
-    async fn contains(&self, digest: &Digest) -> anyhow::Result<bool> {
+    async fn contains(&self, digest: &Digest) -> jdx_err::Result<bool> {
         match self
             .client
             .head_object()
@@ -242,7 +242,7 @@ impl BlobStore for S3Store {
         }
     }
 
-    async fn put(&self, digest: &Digest, source: &Path) -> anyhow::Result<PutOutcome> {
+    async fn put(&self, digest: &Digest, source: &Path) -> jdx_err::Result<PutOutcome> {
         if digest.size >= self.multipart_threshold {
             return self.put_multipart(digest, source).await;
         }

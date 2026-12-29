@@ -21,7 +21,7 @@ impl MetadataStore for MemoryMetadata {
         &self,
         namespace: &str,
         digests: &[Digest],
-    ) -> anyhow::Result<Vec<Digest>> {
+    ) -> jdx_err::Result<Vec<Digest>> {
         let blobs = self.blobs.read().expect("metadata lock poisoned");
         Ok(digests
             .iter()
@@ -36,7 +36,7 @@ impl MetadataStore for MemoryMetadata {
         namespace: &str,
         digest: &Digest,
         _stored: PutOutcome,
-    ) -> anyhow::Result<()> {
+    ) -> jdx_err::Result<()> {
         self.blobs
             .write()
             .expect("metadata lock poisoned")
@@ -44,7 +44,7 @@ impl MetadataStore for MemoryMetadata {
         Ok(())
     }
 
-    async fn forget_blob(&self, namespace: &str, digest: &Digest) -> anyhow::Result<()> {
+    async fn forget_blob(&self, namespace: &str, digest: &Digest) -> jdx_err::Result<()> {
         self.blobs
             .write()
             .expect("metadata lock poisoned")
@@ -52,7 +52,7 @@ impl MetadataStore for MemoryMetadata {
         Ok(())
     }
 
-    async fn get(&self, namespace: &str, action: &Digest) -> anyhow::Result<Option<ActionResult>> {
+    async fn get(&self, namespace: &str, action: &Digest) -> jdx_err::Result<Option<ActionResult>> {
         let entries = self.entries.read().expect("metadata lock poisoned");
         entries
             .get(&(namespace.to_owned(), action.clone()))
@@ -65,7 +65,7 @@ impl MetadataStore for MemoryMetadata {
         namespace: &str,
         action: &Digest,
         result: &ActionResult,
-    ) -> anyhow::Result<CommitOutcome> {
+    ) -> jdx_err::Result<CommitOutcome> {
         let encoded = serde_json::to_vec(result)?;
         let mut entries = self.entries.write().expect("metadata lock poisoned");
         match entries.get(&(namespace.to_owned(), action.clone())) {
@@ -82,7 +82,7 @@ impl MetadataStore for MemoryMetadata {
         &self,
         namespace: &str,
         key: &Digest,
-    ) -> anyhow::Result<Option<ManifestRecord>> {
+    ) -> jdx_err::Result<Option<ManifestRecord>> {
         Ok(self
             .manifests
             .read()
@@ -101,7 +101,7 @@ impl MetadataStore for MemoryMetadata {
         expected_etag: Option<&str>,
         etag: &str,
         manifest: &TaskActionManifest,
-    ) -> anyhow::Result<ManifestCommitOutcome> {
+    ) -> jdx_err::Result<ManifestCommitOutcome> {
         let mut manifests = self.manifests.write().expect("metadata lock poisoned");
         let entry = manifests.get(&(namespace.to_owned(), key.clone()));
         let matches = match (entry, expected_etag) {

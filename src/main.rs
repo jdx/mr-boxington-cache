@@ -7,10 +7,10 @@ mod pack;
 mod server;
 mod storage;
 
-use anyhow::{Context, Result};
 use axum_server::tls_rustls::RustlsConfig;
 use clap::Parser;
 use config::Config;
+use jdx_err::{Context, PanicHook, Renderer, Result};
 use rustls::pki_types::pem::PemObject;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer};
 use std::path::Path;
@@ -20,7 +20,20 @@ use tracing::info;
 use tracing_subscriber::EnvFilter;
 
 #[tokio::main]
-async fn main() -> Result<()> {
+async fn main() -> std::process::ExitCode {
+    PanicHook::new()
+        .app(env!("CARGO_PKG_NAME"), env!("CARGO_PKG_VERSION"))
+        .install();
+    match run().await {
+        Ok(()) => std::process::ExitCode::SUCCESS,
+        Err(err) => {
+            Renderer::new().eprint(&err);
+            std::process::ExitCode::FAILURE
+        }
+    }
+}
+
+async fn run() -> Result<()> {
     let config = Config::parse();
     tracing_subscriber::fmt()
         .with_env_filter(
@@ -52,7 +65,7 @@ async fn main() -> Result<()> {
         return Ok(());
     }
 
-    anyhow::ensure!(
+    jdx_err::ensure!(
         config.max_spool_bytes == 0 || config.max_spool_bytes >= config.max_blob_bytes,
         "--max-spool-bytes must be 0 or at least --max-blob-bytes, or the largest uploads can never be spooled"
     );

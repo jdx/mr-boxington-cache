@@ -22,8 +22,8 @@ impl PostgresMetadata {
         max_connections: u32,
         acquire_timeout: std::time::Duration,
         max_lifetime: Option<std::time::Duration>,
-    ) -> anyhow::Result<Self> {
-        anyhow::ensure!(
+    ) -> jdx_err::Result<Self> {
+        jdx_err::ensure!(
             max_connections > 0,
             "database max connections must be at least 1"
         );
@@ -97,7 +97,7 @@ impl MetadataStore for PostgresMetadata {
         &self,
         namespace: &str,
         digests: &[Digest],
-    ) -> anyhow::Result<Vec<Digest>> {
+    ) -> jdx_err::Result<Vec<Digest>> {
         let digests = representable_digests(digests);
         if digests.is_empty() {
             return Ok(Vec::new());
@@ -135,12 +135,12 @@ impl MetadataStore for PostgresMetadata {
                 digests
                     .get(index)
                     .map(|(digest, _)| (*digest).clone())
-                    .ok_or_else(|| anyhow::anyhow!("database returned an invalid blob ordinal"))
+                    .ok_or_else(|| jdx_err::err!("database returned an invalid blob ordinal"))
             })
             .collect()
     }
 
-    async fn sweep(&self, older_than_days: u32) -> anyhow::Result<SweepOutcome> {
+    async fn sweep(&self, older_than_days: u32) -> jdx_err::Result<SweepOutcome> {
         let age = format!("{older_than_days} days");
         // One transaction, so no reader sees a result whose blobs this sweep
         // has already removed. Blobs go first; the dangling query below then
@@ -202,7 +202,7 @@ impl MetadataStore for PostgresMetadata {
         })
     }
 
-    async fn touch_blobs(&self, namespace: &str, digests: &[Digest]) -> anyhow::Result<()> {
+    async fn touch_blobs(&self, namespace: &str, digests: &[Digest]) -> jdx_err::Result<()> {
         let digests = representable_digests(digests);
         if digests.is_empty() {
             return Ok(());
@@ -244,7 +244,7 @@ impl MetadataStore for PostgresMetadata {
         namespace: &str,
         digest: &Digest,
         stored: PutOutcome,
-    ) -> anyhow::Result<()> {
+    ) -> jdx_err::Result<()> {
         // `created_at` has to track the object's age in storage, since that is
         // what a lifecycle rule expires and what `sweep` follows. An upload
         // that wrote the object restarts both, so the row follows it; one
@@ -274,7 +274,7 @@ impl MetadataStore for PostgresMetadata {
         Ok(())
     }
 
-    async fn forget_blob(&self, namespace: &str, digest: &Digest) -> anyhow::Result<()> {
+    async fn forget_blob(&self, namespace: &str, digest: &Digest) -> jdx_err::Result<()> {
         sqlx::query(
             "DELETE FROM namespace_blobs \
              WHERE namespace = $1 AND algorithm = $2 AND hash = $3 AND size = $4",
@@ -288,7 +288,7 @@ impl MetadataStore for PostgresMetadata {
         Ok(())
     }
 
-    async fn get(&self, namespace: &str, action: &Digest) -> anyhow::Result<Option<ActionResult>> {
+    async fn get(&self, namespace: &str, action: &Digest) -> jdx_err::Result<Option<ActionResult>> {
         let row = sqlx::query("SELECT result FROM action_results WHERE namespace = $1 AND algorithm = $2 AND hash = $3 AND size = $4")
             .bind(namespace).bind(action.algorithm.to_string()).bind(&action.hash).bind(action.size as i64)
             .fetch_optional(&self.pool).await?;
@@ -300,7 +300,7 @@ impl MetadataStore for PostgresMetadata {
         &self,
         namespace: &str,
         actions: &[Digest],
-    ) -> anyhow::Result<Vec<ActionResult>> {
+    ) -> jdx_err::Result<Vec<ActionResult>> {
         let actions = representable_digests(actions);
         if actions.is_empty() {
             return Ok(Vec::new());
@@ -354,7 +354,7 @@ impl MetadataStore for PostgresMetadata {
         &self,
         namespace: &str,
         actions: &[Digest],
-    ) -> anyhow::Result<Vec<Digest>> {
+    ) -> jdx_err::Result<Vec<Digest>> {
         let actions = representable_digests(actions);
         if actions.is_empty() {
             return Ok(Vec::new());
@@ -403,7 +403,7 @@ impl MetadataStore for PostgresMetadata {
         namespace: &str,
         action: &Digest,
         result: &ActionResult,
-    ) -> anyhow::Result<CommitOutcome> {
+    ) -> jdx_err::Result<CommitOutcome> {
         let encoded = serde_json::to_value(result)?;
         let inserted = sqlx::query("INSERT INTO action_results (namespace, algorithm, hash, size, result) VALUES ($1, $2, $3, $4, $5) ON CONFLICT DO NOTHING")
             .bind(namespace).bind(action.algorithm.to_string()).bind(&action.hash).bind(action.size as i64).bind(&encoded)
@@ -414,7 +414,7 @@ impl MetadataStore for PostgresMetadata {
         let existing = self
             .get(namespace, action)
             .await?
-            .ok_or_else(|| anyhow::anyhow!("action result disappeared after conflict"))?;
+            .ok_or_else(|| jdx_err::err!("action result disappeared after conflict"))?;
         if serde_json::to_value(existing)? == encoded {
             Ok(CommitOutcome::AlreadyExists)
         } else {
@@ -426,7 +426,7 @@ impl MetadataStore for PostgresMetadata {
         &self,
         namespace: &str,
         key: &Digest,
-    ) -> anyhow::Result<Option<ManifestRecord>> {
+    ) -> jdx_err::Result<Option<ManifestRecord>> {
         let row = sqlx::query("SELECT etag, manifest FROM action_manifests WHERE namespace = $1 AND algorithm = $2 AND hash = $3 AND size = $4")
             .bind(namespace).bind(key.algorithm.to_string()).bind(&key.hash).bind(key.size as i64)
             .fetch_optional(&self.pool).await?;
@@ -446,7 +446,7 @@ impl MetadataStore for PostgresMetadata {
         expected_etag: Option<&str>,
         etag: &str,
         manifest: &TaskActionManifest,
-    ) -> anyhow::Result<ManifestCommitOutcome> {
+    ) -> jdx_err::Result<ManifestCommitOutcome> {
         let manifest = serde_json::to_value(manifest)?;
         let rows = if let Some(expected_etag) = expected_etag {
             sqlx::query("UPDATE action_manifests SET etag = $5, manifest = $6, updated_at = now() WHERE namespace = $1 AND algorithm = $2 AND hash = $3 AND size = $4 AND etag = $7")

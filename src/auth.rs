@@ -5,9 +5,9 @@ use std::{
     time::{Duration, Instant},
 };
 
-use anyhow::{Context, anyhow, bail};
 use axum::http::HeaderMap;
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
+use jdx_err::{Context, OptionExt, bail, err};
 use jsonwebtoken::{
     Algorithm, DecodingKey, Validation, decode, decode_header,
     jwk::{JwkSet, KeyOperations, PublicKeyUse},
@@ -133,7 +133,7 @@ impl Authorizer {
         oidc_providers_json: Option<&str>,
         allow_anonymous: bool,
         anonymous_read_namespaces_json: Option<&str>,
-    ) -> anyhow::Result<Self> {
+    ) -> jdx_err::Result<Self> {
         let grants: Vec<TokenGrant> = parse_json_array(tokens_json, "token grants")?;
         let configs: Vec<OidcProviderConfig> =
             parse_json_array(oidc_providers_json, "OIDC providers")?;
@@ -230,7 +230,7 @@ impl Authorizer {
 }
 
 impl OidcProvider {
-    async fn new(config: OidcProviderConfig) -> anyhow::Result<Self> {
+    async fn new(config: OidcProviderConfig) -> jdx_err::Result<Self> {
         validate_provider_config(&config)?;
         let client = reqwest::Client::builder()
             .timeout(Duration::from_secs(10))
@@ -254,7 +254,7 @@ impl OidcProvider {
         })
     }
 
-    async fn verify(&self, token: &str) -> anyhow::Result<Value> {
+    async fn verify(&self, token: &str) -> jdx_err::Result<Value> {
         let header = decode_header(token).context("decode JWT header")?;
         let kid = header.kid.as_deref().context("JWT header is missing kid")?;
         if !self.algorithms.contains(&header.alg) {
@@ -309,7 +309,7 @@ impl OidcProvider {
             .claims)
     }
 
-    async fn refresh_keys(&self, kid: &str) -> anyhow::Result<()> {
+    async fn refresh_keys(&self, kid: &str) -> jdx_err::Result<()> {
         let _guard = self.refresh.lock().await;
         {
             let keys = self.keys.read().await;
@@ -378,14 +378,14 @@ impl ScalarValue {
 fn parse_json_array<T: for<'de> Deserialize<'de>>(
     json: Option<&str>,
     label: &str,
-) -> anyhow::Result<Vec<T>> {
+) -> jdx_err::Result<Vec<T>> {
     json.map(serde_json::from_str)
         .transpose()
         .with_context(|| format!("parse {label} JSON"))
         .map(Option::unwrap_or_default)
 }
 
-fn validate_provider_config(config: &OidcProviderConfig) -> anyhow::Result<()> {
+fn validate_provider_config(config: &OidcProviderConfig) -> jdx_err::Result<()> {
     if config.issuer.is_empty() || config.audiences.is_empty() || config.rules.is_empty() {
         bail!("each OIDC provider requires issuer, audiences, and rules");
     }
@@ -401,17 +401,16 @@ fn validate_provider_config(config: &OidcProviderConfig) -> anyhow::Result<()> {
 fn configured_algorithms(
     configured: &[String],
     advertised: &[String],
-) -> anyhow::Result<Vec<Algorithm>> {
+) -> jdx_err::Result<Vec<Algorithm>> {
     let mut algorithms = if configured.is_empty() {
         DEFAULT_ALGORITHMS.to_vec()
     } else {
         configured
             .iter()
             .map(|name| {
-                Algorithm::from_str(name)
-                    .map_err(|_| anyhow!("unsupported OIDC algorithm {name:?}"))
+                Algorithm::from_str(name).map_err(|_| err!("unsupported OIDC algorithm {name:?}"))
             })
-            .collect::<anyhow::Result<Vec<_>>>()?
+            .collect::<jdx_err::Result<Vec<_>>>()?
     };
     algorithms.retain(|algorithm| DEFAULT_ALGORITHMS.contains(algorithm));
     if !advertised.is_empty() {
@@ -430,7 +429,7 @@ fn configured_algorithms(
 async fn fetch_initial_provider_data(
     client: &reqwest::Client,
     config: &OidcProviderConfig,
-) -> anyhow::Result<(String, Vec<String>, JwkSet)> {
+) -> jdx_err::Result<(String, Vec<String>, JwkSet)> {
     let mut last_error = None;
     for attempt in 1..=INITIAL_FETCH_ATTEMPTS {
         match fetch_provider_data(client, config).await {
@@ -460,7 +459,7 @@ async fn fetch_initial_provider_data(
 async fn fetch_provider_data(
     client: &reqwest::Client,
     config: &OidcProviderConfig,
-) -> anyhow::Result<(String, Vec<String>, JwkSet)> {
+) -> jdx_err::Result<(String, Vec<String>, JwkSet)> {
     let (jwks_uri, advertised_algorithms) = if let Some(uri) = &config.jwks_uri {
         (uri.clone(), Vec::new())
     } else {
@@ -491,14 +490,14 @@ async fn fetch_provider_data(
     Ok((jwks_uri, advertised_algorithms, set))
 }
 
-async fn fetch_jwks(client: &reqwest::Client, uri: &str) -> anyhow::Result<JwkSet> {
+async fn fetch_jwks(client: &reqwest::Client, uri: &str) -> jdx_err::Result<JwkSet> {
     fetch_json(client, uri).await.context("fetch JWKS")
 }
 
 async fn fetch_json<T: for<'de> Deserialize<'de>>(
     client: &reqwest::Client,
     uri: &str,
-) -> anyhow::Result<T> {
+) -> jdx_err::Result<T> {
     Ok(client
         .get(uri)
         .send()
@@ -508,7 +507,7 @@ async fn fetch_json<T: for<'de> Deserialize<'de>>(
         .await?)
 }
 
-fn unverified_issuer(token: &str) -> anyhow::Result<String> {
+fn unverified_issuer(token: &str) -> jdx_err::Result<String> {
     let mut parts = token.split('.');
     let _header = parts.next().context("JWT is missing header")?;
     let payload = parts.next().context("JWT is missing payload")?;

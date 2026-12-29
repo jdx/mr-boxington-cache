@@ -49,8 +49,8 @@ pub trait MetadataStore: Send + Sync {
         &self,
         namespace: &str,
         digests: &[Digest],
-    ) -> anyhow::Result<Vec<Digest>>;
-    async fn blob_visible(&self, namespace: &str, digest: &Digest) -> anyhow::Result<bool> {
+    ) -> jdx_err::Result<Vec<Digest>>;
+    async fn blob_visible(&self, namespace: &str, digest: &Digest) -> jdx_err::Result<bool> {
         Ok(!self
             .visible_blobs(namespace, std::slice::from_ref(digest))
             .await?
@@ -69,24 +69,24 @@ pub trait MetadataStore: Send + Sync {
         namespace: &str,
         digest: &Digest,
         stored: PutOutcome,
-    ) -> anyhow::Result<()>;
+    ) -> jdx_err::Result<()>;
     /// Forget that a namespace holds a blob storage no longer has.
     ///
     /// A lifecycle rule or an operator can delete an object while its row
     /// still says it is there, and a client told a blob exists never uploads
     /// it again. Dropping the row makes the next missing-blob query report it,
     /// whatever the retention and sweep ages are.
-    async fn forget_blob(&self, namespace: &str, digest: &Digest) -> anyhow::Result<()>;
+    async fn forget_blob(&self, namespace: &str, digest: &Digest) -> jdx_err::Result<()>;
     /// Record that these blobs were served to a client.
     ///
     /// `namespace_blobs.last_accessed_at` otherwise only ever holds the time a
     /// blob was uploaded, which would make a future garbage collector evict the
     /// blobs a build depends on most. Recording an access is best-effort and
     /// must never fail a read; stores without durable metadata do nothing.
-    async fn touch_blobs(&self, _namespace: &str, _digests: &[Digest]) -> anyhow::Result<()> {
+    async fn touch_blobs(&self, _namespace: &str, _digests: &[Digest]) -> jdx_err::Result<()> {
         Ok(())
     }
-    async fn get(&self, namespace: &str, action: &Digest) -> anyhow::Result<Option<ActionResult>>;
+    async fn get(&self, namespace: &str, action: &Digest) -> jdx_err::Result<Option<ActionResult>>;
     /// Look up several action results at once, returning only the ones held.
     ///
     /// A client asking about a whole build's actions would otherwise cost one
@@ -96,7 +96,7 @@ pub trait MetadataStore: Send + Sync {
         &self,
         namespace: &str,
         actions: &[Digest],
-    ) -> anyhow::Result<Vec<ActionResult>> {
+    ) -> jdx_err::Result<Vec<ActionResult>> {
         let mut results = Vec::new();
         for action in actions {
             if let Some(result) = self.get(namespace, action).await? {
@@ -113,7 +113,7 @@ pub trait MetadataStore: Send + Sync {
         &self,
         namespace: &str,
         actions: &[Digest],
-    ) -> anyhow::Result<Vec<Digest>> {
+    ) -> jdx_err::Result<Vec<Digest>> {
         let mut held = Vec::new();
         for action in actions {
             if self.get(namespace, action).await?.is_some() {
@@ -127,12 +127,12 @@ pub trait MetadataStore: Send + Sync {
         namespace: &str,
         action: &Digest,
         result: &ActionResult,
-    ) -> anyhow::Result<CommitOutcome>;
+    ) -> jdx_err::Result<CommitOutcome>;
     async fn get_manifest(
         &self,
         namespace: &str,
         key: &Digest,
-    ) -> anyhow::Result<Option<ManifestRecord>>;
+    ) -> jdx_err::Result<Option<ManifestRecord>>;
     async fn commit_manifest(
         &self,
         namespace: &str,
@@ -140,11 +140,11 @@ pub trait MetadataStore: Send + Sync {
         expected_etag: Option<&str>,
         etag: &str,
         manifest: &TaskActionManifest,
-    ) -> anyhow::Result<ManifestCommitOutcome>;
+    ) -> jdx_err::Result<ManifestCommitOutcome>;
     /// Drop metadata for objects storage has already expired.
     ///
     /// Stores without durable metadata have nothing to sweep.
-    async fn sweep(&self, _older_than_days: u32) -> anyhow::Result<SweepOutcome> {
+    async fn sweep(&self, _older_than_days: u32) -> jdx_err::Result<SweepOutcome> {
         Ok(SweepOutcome::default())
     }
     /// Stores without a connection pool have nothing to report.
@@ -158,7 +158,7 @@ pub async fn from_url(
     max_connections: u32,
     acquire_timeout: std::time::Duration,
     max_lifetime: Option<std::time::Duration>,
-) -> anyhow::Result<std::sync::Arc<dyn MetadataStore>> {
+) -> jdx_err::Result<std::sync::Arc<dyn MetadataStore>> {
     if url == "memory://" {
         Ok(std::sync::Arc::new(MemoryMetadata::default()))
     } else {

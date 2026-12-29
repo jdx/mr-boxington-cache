@@ -22,15 +22,15 @@ pub struct AzureStore {
 }
 
 impl AzureStore {
-    pub async fn new(config: &Config) -> anyhow::Result<Self> {
+    pub async fn new(config: &Config) -> jdx_err::Result<Self> {
         let account = config
             .azure_account
             .clone()
-            .ok_or_else(|| anyhow::anyhow!("--azure-account is required with Azure storage"))?;
+            .ok_or_else(|| jdx_err::err!("--azure-account is required with Azure storage"))?;
         let container = config
             .azure_container
             .clone()
-            .ok_or_else(|| anyhow::anyhow!("--azure-container is required with Azure storage"))?;
+            .ok_or_else(|| jdx_err::err!("--azure-container is required with Azure storage"))?;
         let mut builder = MicrosoftAzureBuilder::from_env()
             .with_account(account)
             .with_container_name(container)
@@ -74,7 +74,7 @@ impl AzureStore {
         ObjectPath::from(format!("{}/uploads/{}", self.prefix, Uuid::new_v4()))
     }
 
-    async fn wait_until_readable(&self, key: &ObjectPath, size: u64) -> anyhow::Result<()> {
+    async fn wait_until_readable(&self, key: &ObjectPath, size: u64) -> jdx_err::Result<()> {
         // Copy Blob may return while the destination is still an empty pending
         // blob. Reading its final byte proves the block blob has committed
         // without downloading it again.
@@ -85,13 +85,13 @@ impl AzureStore {
             }
             sleep(Duration::from_millis(500)).await;
         }
-        anyhow::bail!("Azure blob did not become readable after copy: {key}")
+        jdx_err::bail!("Azure blob did not become readable after copy: {key}")
     }
 }
 
 #[async_trait]
 impl BlobStore for AzureStore {
-    async fn get(&self, digest: &Digest) -> anyhow::Result<Option<Blob>> {
+    async fn get(&self, digest: &Digest) -> jdx_err::Result<Option<Blob>> {
         let result = match self.store.get(&self.key(digest)).await {
             Ok(result) => result,
             Err(Error::NotFound { .. }) => return Ok(None),
@@ -105,7 +105,7 @@ impl BlobStore for AzureStore {
         Ok(Some(Blob { size, stream }))
     }
 
-    async fn contains(&self, digest: &Digest) -> anyhow::Result<bool> {
+    async fn contains(&self, digest: &Digest) -> jdx_err::Result<bool> {
         match self.store.head(&self.key(digest)).await {
             Ok(meta) => Ok(meta.size == digest.size),
             Err(Error::NotFound { .. }) => Ok(false),
@@ -113,7 +113,7 @@ impl BlobStore for AzureStore {
         }
     }
 
-    async fn put(&self, digest: &Digest, source: &Path) -> anyhow::Result<PutOutcome> {
+    async fn put(&self, digest: &Digest, source: &Path) -> jdx_err::Result<PutOutcome> {
         let destination_key = self.key(digest);
         if digest.size == 0 {
             let result = self

@@ -32,11 +32,11 @@ pub struct GcsStore {
 }
 
 impl GcsStore {
-    pub async fn new(config: &Config) -> anyhow::Result<Self> {
+    pub async fn new(config: &Config) -> jdx_err::Result<Self> {
         let bucket = config
             .gcs_bucket
             .clone()
-            .ok_or_else(|| anyhow::anyhow!("--gcs-bucket is required with GCS storage"))?;
+            .ok_or_else(|| jdx_err::err!("--gcs-bucket is required with GCS storage"))?;
         // Without a service account key, the client falls back to application
         // default credentials and then the metadata server (GKE Workload Identity).
         let mut builder = GoogleCloudStorageBuilder::from_env().with_bucket_name(bucket);
@@ -74,7 +74,7 @@ impl GcsStore {
 
 #[async_trait]
 impl BlobStore for GcsStore {
-    async fn get(&self, digest: &Digest) -> anyhow::Result<Option<Blob>> {
+    async fn get(&self, digest: &Digest) -> jdx_err::Result<Option<Blob>> {
         let result = match self.store.get(&self.key(digest)).await {
             Ok(result) => result,
             Err(Error::NotFound { .. }) => return Ok(None),
@@ -88,7 +88,7 @@ impl BlobStore for GcsStore {
         Ok(Some(Blob { size, stream }))
     }
 
-    async fn contains(&self, digest: &Digest) -> anyhow::Result<bool> {
+    async fn contains(&self, digest: &Digest) -> jdx_err::Result<bool> {
         match self.store.head(&self.key(digest)).await {
             Ok(meta) => Ok(meta.size == digest.size),
             Err(Error::NotFound { .. }) => Ok(false),
@@ -96,7 +96,7 @@ impl BlobStore for GcsStore {
         }
     }
 
-    async fn put(&self, digest: &Digest, source: &Path) -> anyhow::Result<PutOutcome> {
+    async fn put(&self, digest: &Digest, source: &Path) -> jdx_err::Result<PutOutcome> {
         let destination_key = self.key(digest);
         // GCS makes a single-request upload conditional (ifGenerationMatch=0),
         // which saves the staging upload, copy, and delete below.
