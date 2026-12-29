@@ -24,7 +24,13 @@ async fn main() -> std::process::ExitCode {
     PanicHook::new()
         .app(env!("CARGO_PKG_NAME"), env!("CARGO_PKG_VERSION"))
         .install();
-    Renderer::new().handle_exit(run().await)
+    match run().await {
+        Ok(()) => std::process::ExitCode::SUCCESS,
+        Err(err) => {
+            Renderer::new().eprint(&err);
+            std::process::ExitCode::FAILURE
+        }
+    }
 }
 
 async fn run() -> Result<()> {
