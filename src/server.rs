@@ -463,7 +463,7 @@ async fn put_blob(
 /// Any failure answers no, which leaves the upload to proceed as usual.
 async fn holds_blob(state: &AppState, namespace: &str, digest: &Digest) -> bool {
     let held = async {
-        Ok::<_, anyhow::Error>(
+        Ok::<_, jdx_err::Error>(
             state.metadata.blob_visible(namespace, digest).await?
                 && state.blobs.contains(digest).await?,
         )
@@ -1809,7 +1809,7 @@ impl ApiError {
         // fault. Callers pass whatever error they hold, hence the downcast.
         let any = &error as &dyn std::any::Any;
         let pool_timed_out = matches!(
-            any.downcast_ref::<anyhow::Error>()
+            any.downcast_ref::<jdx_err::Error>()
                 .and_then(|error| error.downcast_ref::<sqlx::Error>())
                 .or_else(|| any.downcast_ref::<sqlx::Error>()),
             Some(sqlx::Error::PoolTimedOut)
@@ -3054,11 +3054,11 @@ mod tests {
 
     #[async_trait::async_trait]
     impl BlobStore for SlowStore {
-        async fn get(&self, digest: &Digest) -> anyhow::Result<Option<crate::storage::Blob>> {
+        async fn get(&self, digest: &Digest) -> jdx_err::Result<Option<crate::storage::Blob>> {
             self.inner.get(digest).await
         }
 
-        async fn contains(&self, digest: &Digest) -> anyhow::Result<bool> {
+        async fn contains(&self, digest: &Digest) -> jdx_err::Result<bool> {
             self.inner.contains(digest).await
         }
 
@@ -3066,11 +3066,11 @@ mod tests {
             &self,
             digest: &Digest,
             source: &std::path::Path,
-        ) -> anyhow::Result<PutOutcome> {
+        ) -> jdx_err::Result<PutOutcome> {
             self.started
                 .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             if self.fail.as_ref() == Some(digest) {
-                anyhow::bail!("storage refused the blob");
+                jdx_err::bail!("storage refused the blob");
             }
             tokio::time::sleep(self.delay).await;
             let outcome = self.inner.put(digest, source).await;
@@ -3962,7 +3962,7 @@ mod tests {
     #[test]
     fn answers_an_exhausted_database_pool_as_unavailable() {
         for error in [
-            ApiError::internal(anyhow::Error::from(sqlx::Error::PoolTimedOut)),
+            ApiError::internal(jdx_err::Error::from(sqlx::Error::PoolTimedOut)),
             ApiError::internal(sqlx::Error::PoolTimedOut),
         ] {
             let response = error.into_response();
@@ -3970,7 +3970,7 @@ mod tests {
             assert_eq!(response.headers()[header::RETRY_AFTER], "1");
         }
         let response =
-            ApiError::internal(anyhow::Error::from(sqlx::Error::RowNotFound)).into_response();
+            ApiError::internal(jdx_err::Error::from(sqlx::Error::RowNotFound)).into_response();
         assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
         assert!(!response.headers().contains_key(header::RETRY_AFTER));
     }
@@ -3990,7 +3990,7 @@ mod tests {
             &self,
             namespace: &str,
             digests: &[Digest],
-        ) -> anyhow::Result<Vec<Digest>> {
+        ) -> jdx_err::Result<Vec<Digest>> {
             self.inner.visible_blobs(namespace, digests).await
         }
         async fn register_blob(
@@ -3998,13 +3998,13 @@ mod tests {
             namespace: &str,
             digest: &Digest,
             stored: PutOutcome,
-        ) -> anyhow::Result<()> {
+        ) -> jdx_err::Result<()> {
             self.inner.register_blob(namespace, digest, stored).await
         }
-        async fn forget_blob(&self, namespace: &str, digest: &Digest) -> anyhow::Result<()> {
+        async fn forget_blob(&self, namespace: &str, digest: &Digest) -> jdx_err::Result<()> {
             self.inner.forget_blob(namespace, digest).await
         }
-        async fn touch_blobs(&self, namespace: &str, digests: &[Digest]) -> anyhow::Result<()> {
+        async fn touch_blobs(&self, namespace: &str, digests: &[Digest]) -> jdx_err::Result<()> {
             self.entered.notify_one();
             if self.stall {
                 std::future::pending::<()>().await;
@@ -4021,7 +4021,7 @@ mod tests {
             &self,
             namespace: &str,
             action: &Digest,
-        ) -> anyhow::Result<Option<ActionResult>> {
+        ) -> jdx_err::Result<Option<ActionResult>> {
             self.inner.get(namespace, action).await
         }
         async fn commit(
@@ -4029,14 +4029,14 @@ mod tests {
             namespace: &str,
             action: &Digest,
             result: &ActionResult,
-        ) -> anyhow::Result<CommitOutcome> {
+        ) -> jdx_err::Result<CommitOutcome> {
             self.inner.commit(namespace, action, result).await
         }
         async fn get_manifest(
             &self,
             namespace: &str,
             key: &Digest,
-        ) -> anyhow::Result<Option<crate::metadata::ManifestRecord>> {
+        ) -> jdx_err::Result<Option<crate::metadata::ManifestRecord>> {
             self.inner.get_manifest(namespace, key).await
         }
         async fn commit_manifest(
@@ -4046,7 +4046,7 @@ mod tests {
             expected_etag: Option<&str>,
             etag: &str,
             manifest: &TaskActionManifest,
-        ) -> anyhow::Result<ManifestCommitOutcome> {
+        ) -> jdx_err::Result<ManifestCommitOutcome> {
             self.inner
                 .commit_manifest(namespace, key, expected_etag, etag, manifest)
                 .await

@@ -11,20 +11,20 @@ pub struct FilesystemStore {
 }
 
 impl FilesystemStore {
-    pub async fn new(root: &Path) -> anyhow::Result<Self> {
+    pub async fn new(root: &Path) -> jdx_err::Result<Self> {
         tokio::fs::create_dir_all(root.join("blobs")).await?;
         Ok(Self {
             root: root.to_owned(),
         })
     }
 
-    fn path(&self, digest: &Digest) -> anyhow::Result<PathBuf> {
+    fn path(&self, digest: &Digest) -> jdx_err::Result<PathBuf> {
         digest
             .validate()
-            .map_err(|error| anyhow::anyhow!(error.to_string()))?;
+            .map_err(|error| jdx_err::err!(error.to_string()))?;
         let algorithm = digest
             .algorithm_kind()
-            .map_err(|error| anyhow::anyhow!(error.to_string()))?;
+            .map_err(|error| jdx_err::err!(error.to_string()))?;
         Ok(self
             .root
             .join("blobs")
@@ -37,7 +37,7 @@ impl FilesystemStore {
 
 #[async_trait]
 impl BlobStore for FilesystemStore {
-    async fn get(&self, digest: &Digest) -> anyhow::Result<Option<Blob>> {
+    async fn get(&self, digest: &Digest) -> jdx_err::Result<Option<Blob>> {
         let file = match tokio::fs::File::open(self.path(digest)?).await {
             Ok(file) => file,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
@@ -50,7 +50,7 @@ impl BlobStore for FilesystemStore {
         }))
     }
 
-    async fn contains(&self, digest: &Digest) -> anyhow::Result<bool> {
+    async fn contains(&self, digest: &Digest) -> jdx_err::Result<bool> {
         match tokio::fs::metadata(self.path(digest)?).await {
             Ok(metadata) => Ok(metadata.len() == digest.size),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
@@ -58,7 +58,7 @@ impl BlobStore for FilesystemStore {
         }
     }
 
-    async fn put(&self, digest: &Digest, source: &Path) -> anyhow::Result<PutOutcome> {
+    async fn put(&self, digest: &Digest, source: &Path) -> jdx_err::Result<PutOutcome> {
         let destination = self.path(digest)?;
         if tokio::fs::try_exists(&destination).await? {
             return Ok(PutOutcome::AlreadyExists);

@@ -33,13 +33,13 @@ pub enum PutOutcome {
 
 #[async_trait]
 pub trait BlobStore: Send + Sync {
-    async fn get(&self, digest: &Digest) -> anyhow::Result<Option<Blob>>;
+    async fn get(&self, digest: &Digest) -> jdx_err::Result<Option<Blob>>;
     /// Whether storage holds the whole blob, without reading it.
-    async fn contains(&self, digest: &Digest) -> anyhow::Result<bool>;
-    async fn put(&self, digest: &Digest, source: &Path) -> anyhow::Result<PutOutcome>;
+    async fn contains(&self, digest: &Digest) -> jdx_err::Result<bool>;
+    async fn put(&self, digest: &Digest, source: &Path) -> jdx_err::Result<PutOutcome>;
 }
 
-pub async fn from_config(config: &Config) -> anyhow::Result<std::sync::Arc<dyn BlobStore>> {
+pub async fn from_config(config: &Config) -> jdx_err::Result<std::sync::Arc<dyn BlobStore>> {
     Ok(match config.storage {
         StorageKind::Azure => std::sync::Arc::new(AzureStore::new(config).await?),
         StorageKind::Filesystem => {
