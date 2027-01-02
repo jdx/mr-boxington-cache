@@ -16,3 +16,8 @@ terraform = ["*"]
 bump = true
 breaking = "separate"
 automerge = false
+
+[upgrade_prs.groups.docker]
+bump = true
+breaking = "separate"
+automerge = false
