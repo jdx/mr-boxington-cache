@@ -1145,17 +1145,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "eyre"
-version = "0.6.14"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c08309dbcc659c5549a24ddb9b27027640641b282ef5768267c7e675558986a3"
-dependencies = [
- "autocfg",
- "indenter",
- "once_cell",
-]
-
-[[package]]
 name = "fastrand"
 version = "2.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1658,12 +1647,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "indenter"
-version = "0.3.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "964de6e86d545b246d84badc0fef527924ace5134f30641c203ef52ba83f58d5"
-
-[[package]]
 name = "indexmap"
 version = "2.14.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1948,13 +1931,13 @@ dependencies = [
 
 [[package]]
 name = "mbx-cache-protocol"
-version = "0.5.25"
+version = "0.5.26"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ba87b2d18c674b15b6dda088e6404fdc27dc09dd96df9dc04f7edfb073a46170"
+checksum = "2c54d4ce2e0f23b49ab26d99a0d7987141c0af7c9c891d894d5d51bfc455c5ff"
 dependencies = [
  "blake3",
- "eyre",
  "hex",
+ "jdx-err",
  "serde",
  "serde_json",
  "serde_json_canonicalizer",
