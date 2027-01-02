@@ -19,6 +19,9 @@ workflows:
         - 'actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1'
         - 'docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc'
         - 'docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069'
+    '.github/workflows/dependency-updates.yml':
+        - 'jdx/mise-action@bc30249b41c81d3b2b854c6d75811b645312ae9f'
+        - 'jdx/octroi@ff3c001d449283c2187fe657694486b99e0c840e'
     '.github/workflows/link-discussions.yml': []
     '.github/workflows/release-plz.yml':
         - 'actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1'
@@ -38,6 +41,11 @@ dependencies:
         commit: 'sha1-3d3c42e5aac5ba805825da76410c181273ba90b1'
         owner_id: 44036562
         repo_id: 197814629
+    'actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e':
+        ref: 'v3.5.0'
+        commit: 'sha1-acaece7d8da19e4b5d04e168913c70a76932682e'
+        owner_id: 44036562
+        repo_id: 642580244
     'actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333':
         ref: 'v8.0.2'
         commit: 'sha1-9000827ccba6bdab643e8b6fd33ac0654aef8333'
@@ -83,11 +91,24 @@ dependencies:
         commit: 'sha1-b3fba6c0438d6b73908147e62312d0504a9e4249'
         owner_id: 216188
         repo_id: 1518666504
+    'jdx/mise-action@bc30249b41c81d3b2b854c6d75811b645312ae9f':
+        ref: 'v5.9.1'
+        commit: 'sha1-bc30249b41c81d3b2b854c6d75811b645312ae9f'
+        owner_id: 216188
+        repo_id: 738284564
+        uses:
+            - 'actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1'
+            - 'actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e'
     'jdx/mise-action@c722c743dbd892aaee8cd40b27c07c71f159aa28':
         ref: 'v5.7.0'
         commit: 'sha1-c722c743dbd892aaee8cd40b27c07c71f159aa28'
         owner_id: 216188
         repo_id: 738284564
+    'jdx/octroi@ff3c001d449283c2187fe657694486b99e0c840e':
+        ref: 'v0.1.1'
+        commit: 'sha1-ff3c001d449283c2187fe657694486b99e0c840e'
+        owner_id: 216188
+        repo_id: 1518667104
     'release-plz/action@9e6a522cd311cdbedafbbb111a9aa82d2f97f90b':
         ref: 'v0.5.149'
         commit: 'sha1-9e6a522cd311cdbedafbbb111a9aa82d2f97f90b'
