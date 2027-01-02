@@ -20,7 +20,7 @@ workflows:
         - 'docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc'
         - 'docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069'
     '.github/workflows/dependency-updates.yml':
-        - 'jdx/mise-action@07c5325d915d50684e8c22864376431935456163'
+        - 'jdx/mise-action@bc30249b41c81d3b2b854c6d75811b645312ae9f'
         - 'jdx/octroi@ff3c001d449283c2187fe657694486b99e0c840e'
     '.github/workflows/link-discussions.yml': []
     '.github/workflows/release-plz.yml':
@@ -91,9 +91,9 @@ dependencies:
         commit: 'sha1-b3fba6c0438d6b73908147e62312d0504a9e4249'
         owner_id: 216188
         repo_id: 1518666504
-    'jdx/mise-action@07c5325d915d50684e8c22864376431935456163':
-        ref: 'fix/upgrade-oidc'
-        commit: 'sha1-07c5325d915d50684e8c22864376431935456163'
+    'jdx/mise-action@bc30249b41c81d3b2b854c6d75811b645312ae9f':
+        ref: 'v5.9.1'
+        commit: 'sha1-bc30249b41c81d3b2b854c6d75811b645312ae9f'
         owner_id: 216188
         repo_id: 738284564
         uses:
